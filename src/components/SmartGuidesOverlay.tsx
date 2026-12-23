@@ -15,7 +15,7 @@ export const SmartGuidesOverlay: React.FC<SmartGuidesOverlayProps> = ({
 }) => {
   if (lines.length === 0 && spacings.length === 0) return null;
 
-  const invScale = 1 / Math.max(0.25, viewport.k);
+  const invScale = 1 / Math.max(0.1, viewport.k);
   const crossSize = 3.5 * invScale;
   const tickHalf = 4.5 * invScale;
 
@@ -57,12 +57,14 @@ export const SmartGuidesOverlay: React.FC<SmartGuidesOverlayProps> = ({
               {line.anchors.slice(0, 6).map((pt, idx) => (
                 <g key={idx} stroke="#8FB0FF" strokeWidth={1.1} vectorEffect="non-scaling-stroke">
                   <line
+                    vectorEffect="non-scaling-stroke"
                     x1={pt.x - crossSize}
                     y1={pt.y - crossSize}
                     x2={pt.x + crossSize}
                     y2={pt.y + crossSize}
                   />
                   <line
+                    vectorEffect="non-scaling-stroke"
                     x1={pt.x + crossSize}
                     y1={pt.y - crossSize}
                     x2={pt.x - crossSize}

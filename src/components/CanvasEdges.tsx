@@ -342,27 +342,32 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
         </defs>
 
         <g transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.k})`}>
-          {renderedEdges.map(({ edge, d, x1, y1, x2, y2, isGenerating, isConnectedToSelected }) => {
+          {renderedEdges.map(({ edge, d, x1, y1, x2, y2, cx1, cx2, cy1, cy2, isGenerating, isConnectedToSelected }) => {
+            // A cubic lies inside the convex hull of its four control points.
+            if (Math.max(x1, x2, cx1, cx2) * viewport.k + viewport.x < -24 ||
+                Math.min(x1, x2, cx1, cx2) * viewport.k + viewport.x > containerSize.width + 24 ||
+                Math.max(y1, y2, cy1, cy2) * viewport.k + viewport.y < -24 ||
+                Math.min(y1, y2, cy1, cy2) * viewport.k + viewport.y > containerSize.height + 24) return null;
             const isSelected = edge.id === selectedEdgeId;
             const isHovered = edge.id === hoveredEdgeId;
             const isActive = isSelected || isHovered || isGenerating || isConnectedToSelected;
-            const isIlluminated = isSelected || isGenerating || isConnectedToSelected;
+
 
             return (
               <g key={edge.id}>
                 {/* Subtle cobalt outer ambient bloom on selected, connected, or generating edges */}
-                {isIlluminated && (
+                {isActive && (
                   <path
                     d={d}
                     fill="none"
                     stroke={
                       isSelected
-                        ? 'rgba(94, 139, 255, 0.34)'
+                        ? 'rgba(94, 139, 255, 0.22)'
                         : isGenerating
                         ? 'rgba(94, 139, 255, 0.28)'
                         : 'rgba(94, 139, 255, 0.2)'
                     }
-                    strokeWidth={isConnectedToSelected && !isSelected && !isGenerating ? 5.5 : 6}
+                    strokeWidth={isSelected ? 7 : 5}
                     vectorEffect="non-scaling-stroke"
                     strokeLinecap="round"
                   />
@@ -380,8 +385,8 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
                       : isConnectedToSelected
                       ? 'rgba(110, 152, 255, 0.52)'
                       : isHovered
-                      ? 'rgba(255, 255, 255, 0.7)'
-                      : 'rgba(255, 255, 255, 0.28)'
+                      ? '#a6c5ff'
+                      : 'rgba(162, 177, 207, 0.52)'
                   }
                   strokeWidth={
                     isSelected
@@ -394,7 +399,7 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
                   }
                   vectorEffect="non-scaling-stroke"
                   strokeLinecap="round"
-                  className="transition-colors duration-150"
+                  className="transition-[stroke,stroke-width] duration-150"
                 />
 
                 {/* High-intensity data-flow energy pulse when downstream node is generating */}
@@ -424,14 +429,14 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
                 )}
 
                 {/* Directional cobalt micro-glow energy pulse on edges connected to selected node(s) */}
-                {!isGenerating && isConnectedToSelected && (
+                {!isGenerating && (isConnectedToSelected || isSelected) && (
                   <>
                     <path
                       d={d}
                       fill="none"
                       stroke="rgba(94, 139, 255, 0.46)"
                       strokeWidth={4.5}
-                      strokeDasharray="16 40"
+                      strokeDasharray="8 48"
                       vectorEffect="non-scaling-stroke"
                       strokeLinecap="round"
                       className="animate-edge-selected-flow"
@@ -441,7 +446,7 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
                       fill="none"
                       stroke="#BFD6FF"
                       strokeWidth={1.95}
-                      strokeDasharray="16 40"
+                      strokeDasharray="8 48"
                       vectorEffect="non-scaling-stroke"
                       strokeLinecap="round"
                       className="animate-edge-selected-flow"
@@ -454,7 +459,7 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
                   cx={x1}
                   cy={y1}
                   r={isActive ? portDotR * 1.15 : portDotR * 0.85}
-                  fill={isIlluminated ? '#7AA2FF' : isHovered ? '#F4F4F5' : '#71717A'}
+                  fill={isHovered ? '#F4F4F5' : isActive ? '#7AA2FF' : '#71717A'}
                   stroke="#08080A"
                   strokeWidth={1.2 * invScale}
                 />
@@ -462,7 +467,7 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
                   cx={x2}
                   cy={y2}
                   r={isActive ? portDotR * 1.15 : portDotR * 0.85}
-                  fill={isIlluminated ? '#7AA2FF' : isHovered ? '#F4F4F5' : '#71717A'}
+                  fill={isHovered ? '#F4F4F5' : isActive ? '#7AA2FF' : '#71717A'}
                   stroke="#08080A"
                   strokeWidth={1.2 * invScale}
                 />
@@ -504,7 +509,8 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
                 fill="none"
                 stroke={dragConnection.snapTargetId ? '#7AA2FF' : 'rgba(255, 255, 255, 0.62)'}
                 strokeWidth={1.85}
-                strokeDasharray="6 5"
+                strokeDasharray={dragConnection.snapTargetId ? undefined : '6 5'}
+                className={dragConnection.snapTargetId ? undefined : 'studio-wire-preview'}
                 vectorEffect="non-scaling-stroke"
                 strokeLinecap="round"
               />
@@ -543,7 +549,7 @@ export const CanvasEdges: React.FC<CanvasEdgesProps> = ({
             left: selectedEdgeCutPos.left,
             top: selectedEdgeCutPos.top,
           }}
-          className="fixed -translate-x-1/2 -translate-y-1/2 z-30 w-8 h-8 rounded-[9px] obsidian-popover text-zinc-200 hover:bg-rose-500/90 hover:border-rose-400/80 hover:text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
+          className="studio-cut fixed -translate-x-1/2 -translate-y-1/2 z-30 w-8 h-8 rounded-full obsidian-popover text-zinc-200 hover:bg-rose-500/90 hover:border-rose-400/80 hover:text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
         >
           <Scissors className="w-3.5 h-3.5" />
         </button>

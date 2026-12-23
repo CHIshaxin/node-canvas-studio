@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_SHOWCASE_EDGES,
   DEFAULT_SHOWCASE_NODES,
-  DEFAULT_TAG_CATALOG,
-  TAG_COLOR_ORDER,
   applyActiveImageIndex,
   applyActiveVideoIndex,
   canCanvasNodesConnect,
@@ -18,12 +16,9 @@ import {
   CanvasEdge,
   CanvasNode,
   CanvasNodeData,
-  CanvasTag,
   NodeType,
   PersistedCanvasSnapshot,
   PromptToken,
-  TagColorId,
-  TagFilterMode,
   ViewportState,
 } from '../types/canvas';
 import { CanvasGraphState, useCommandHistory } from './useCommandHistory';
@@ -34,11 +29,10 @@ import {
   loadCanvasSnapshotRaw,
   saveCanvasSnapshotRaw,
 } from '../utils/canvasRegistry';
+import { GRID_SIZE, MAX_ZOOM, MIN_ZOOM } from '../utils/viewport';
 
 const STORAGE_KEY = 'ai-infinite-canvas-studio-v2';
-const MIN_ZOOM = 0.1;
-const MAX_ZOOM = 3.0;
-export const GRID_SIZE = 24;
+export { GRID_SIZE } from '../utils/viewport';
 
 export interface UploadedReferenceDraft {
   type: 'image' | 'video';
@@ -55,15 +49,20 @@ export function snapToGridValue(value: number, enabled: boolean): number {
 }
 
 export function collectDescendantIds(nodes: CanvasNode[], rootIds: string[]): Set<string> {
+  const children = new Map<string, string[]>();
+  for (const node of nodes) {
+    if (!node.parentId) continue;
+    const list = children.get(node.parentId);
+    if (list) list.push(node.id);
+    else children.set(node.parentId, [node.id]);
+  }
   const result = new Set<string>();
   const queue = [...rootIds];
-  while (queue.length > 0) {
-    const parentId = queue.shift()!;
-    for (const n of nodes) {
-      if (n.parentId === parentId && !result.has(n.id)) {
-        result.add(n.id);
-        queue.push(n.id);
-      }
+  for (let i = 0; i < queue.length; i++) {
+    for (const id of children.get(queue[i]) ?? []) {
+      if (result.has(id)) continue;
+      result.add(id);
+      queue.push(id);
     }
   }
   return result;
@@ -96,17 +95,9 @@ export function getTopmostCollapsedAncestor(
   return collapsedAncestor;
 }
 
-export function findDropTargetContainer(
-  nodes: CanvasNode[],
-  movingNode: CanvasNode,
-  excludedIds: Set<string>,
-  overrideCenter?: { x: number; y: number }
-): CanvasNode | null {
+export function createDropTargetFinder(nodes: CanvasNode[], excludedIds: Set<string>) {
   const hiddenIds = getHiddenNodeIds(nodes);
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const cx = overrideCenter ? overrideCenter.x : movingNode.x + movingNode.width / 2;
-  const cy = overrideCenter ? overrideCenter.y : movingNode.y + movingNode.height / 2;
-
+  const nodeMap = new Map(nodes.map(n => [n.id, n]));
   const getDepth = (id: string): number => {
     let depth = 0;
     let curr = nodeMap.get(id);
@@ -119,112 +110,14 @@ export function findDropTargetContainer(
     return depth;
   };
 
-  let best: CanvasNode | null = null;
-  let bestDepth = -1;
-  let bestArea = Infinity;
+  const candidates = nodes
+    .filter(n => n.type === 'container' && !n.data.collapsed && !excludedIds.has(n.id) && !hiddenIds.has(n.id))
+    .map(node => ({ node, depth: getDepth(node.id) }))
+    .sort((a, b) => b.depth - a.depth || a.node.width * a.node.height - b.node.width * b.node.height);
 
-  for (const c of nodes) {
-    if (
-      c.type !== 'container' ||
-      c.data.collapsed ||
-      excludedIds.has(c.id) ||
-      hiddenIds.has(c.id)
-    ) {
-      continue;
-    }
-    const inside = cx >= c.x && cx <= c.x + c.width && cy >= c.y && cy <= c.y + c.height;
-    if (!inside) continue;
-
-    const depth = getDepth(c.id);
-    const area = c.width * c.height;
-    if (depth > bestDepth || (depth === bestDepth && area < bestArea)) {
-      best = c;
-      bestDepth = depth;
-      bestArea = area;
-    }
-  }
-
-  return best;
-}
-
-export function getCombinedHiddenNodeIds(
-  nodes: CanvasNode[],
-  activeTagFilters: string[],
-  filterMode: TagFilterMode
-): Set<string> {
-  const collapsedHidden = getHiddenNodeIds(nodes);
-  if (activeTagFilters.length === 0) return collapsedHidden;
-
-  const filterSet = new Set(activeTagFilters);
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const visibleIds = new Set<string>();
-
-  const matchesFilter = (node: CanvasNode): boolean => {
-    const tags = node.data.tags ?? [];
-    if (tags.length === 0) return false;
-    return filterMode === 'all'
-      ? activeTagFilters.every((t) => tags.includes(t))
-      : tags.some((t) => filterSet.has(t));
-  };
-
-  for (const node of nodes) {
-    if (!matchesFilter(node)) continue;
-    if (!collapsedHidden.has(node.id)) {
-      visibleIds.add(node.id);
-    }
-    // Keep ancestor containers visible so matching descendants retain spatial group framing
-    let currParentId = node.parentId;
-    const seen = new Set<string>();
-    while (currParentId && !seen.has(currParentId)) {
-      seen.add(currParentId);
-      if (!collapsedHidden.has(currParentId)) {
-        visibleIds.add(currParentId);
-      }
-      currParentId = nodeMap.get(currParentId)?.parentId;
-    }
-  }
-
-  const hidden = new Set<string>(collapsedHidden);
-  for (const node of nodes) {
-    if (!visibleIds.has(node.id)) {
-      hidden.add(node.id);
-    }
-  }
-  return hidden;
-}
-
-function synthesizeTagCatalog(nodes: CanvasNode[], explicitCatalog?: CanvasTag[]): CanvasTag[] {
-  const result: CanvasTag[] = [];
-  const seenNames = new Set<string>();
-
-  if (Array.isArray(explicitCatalog)) {
-    for (const tag of explicitCatalog) {
-      const cleaned = tag.name?.trim();
-      if (!cleaned || seenNames.has(cleaned)) continue;
-      seenNames.add(cleaned);
-      result.push({
-        id: tag.id || `tag-${cleaned}`,
-        name: cleaned,
-        color: TAG_COLOR_ORDER.includes(tag.color) ? tag.color : 'blue',
-      });
-    }
-  }
-
-  for (const node of nodes) {
-    for (const rawName of node.data.tags ?? []) {
-      const cleaned = rawName.trim();
-      if (!cleaned || seenNames.has(cleaned)) continue;
-      seenNames.add(cleaned);
-      const color = TAG_COLOR_ORDER[result.length % TAG_COLOR_ORDER.length];
-      result.push({
-        id: `tag-${Date.now()}-${result.length}-${Math.random().toString(36).slice(2, 5)}`,
-        name: cleaned,
-        color,
-      });
-    }
-  }
-
-  return result;
+  return (cx: number, cy: number) => candidates.find(({ node }) =>
+    cx >= node.x && cx <= node.x + node.width && cy >= node.y && cy <= node.y + node.height
+  )?.node;
 }
 
 function sanitizeEdgesForNodes(nodes: CanvasNode[], edges: CanvasEdge[]): CanvasEdge[] {
@@ -237,7 +130,7 @@ function sanitizeEdgesForNodes(nodes: CanvasNode[], edges: CanvasEdge[]): Canvas
   });
 }
 
-function loadInitialSnapshot(canvasId?: string): PersistedCanvasSnapshot & { tagCatalog: CanvasTag[] } {
+function loadInitialSnapshot(canvasId?: string): PersistedCanvasSnapshot {
   try {
     let parsed: PersistedCanvasSnapshot | null = null;
     if (canvasId) {
@@ -259,7 +152,9 @@ function loadInitialSnapshot(canvasId?: string): PersistedCanvasSnapshot & { tag
       ) {
         const cleanedNodes = parsed.nodes.map((n) => {
           const base = n.status === 'generating' ? { ...n, status: 'idle' as const } : n;
+          // Discard obsolete labels when opening a pre-removal snapshot.
           const nextData = { ...base.data };
+          Reflect.deleteProperty(nextData, 'tags');
           let nextStatus = base.status;
 
           // Clear dead blob: URLs from previous browser sessions; IndexedDB hydration restores them via asset IDs
@@ -308,10 +203,6 @@ function loadInitialSnapshot(canvasId?: string): PersistedCanvasSnapshot & { tag
           ...parsed,
           nodes: cleanedNodes,
           edges: sanitizedEdges,
-          tagCatalog: synthesizeTagCatalog(
-            cleanedNodes,
-            Array.isArray(parsed.tagCatalog) ? parsed.tagCatalog : DEFAULT_TAG_CATALOG
-          ),
         };
       }
     }
@@ -323,7 +214,6 @@ function loadInitialSnapshot(canvasId?: string): PersistedCanvasSnapshot & { tag
     viewport: { x: 0, y: 0, k: 1.0 },
     nodes: DEFAULT_SHOWCASE_NODES,
     edges: DEFAULT_SHOWCASE_EDGES,
-    tagCatalog: DEFAULT_TAG_CATALOG,
   };
 }
 
@@ -357,9 +247,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
   const [viewport, setViewport] = useState<ViewportState>(initial.viewport);
   const [nodes, setNodes] = useState<CanvasNode[]>(initial.nodes);
   const [edges, setEdges] = useState<CanvasEdge[]>(initial.edges);
-  const [tagCatalog, setTagCatalog] = useState<CanvasTag[]>(initial.tagCatalog);
-  const [activeTagFilters, setActiveTagFilters] = useState<string[]>([]);
-  const [tagFilterMode, setTagFilterMode] = useState<TagFilterMode>('any');
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [snapToGrid, setSnapToGrid] = useState<boolean>(initial.snapToGrid ?? true);
@@ -368,7 +255,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
   const stateRef = useRef<CanvasGraphState>({
     nodes: initial.nodes,
     edges: initial.edges,
-    tagCatalog: initial.tagCatalog,
   });
   const generationEpochRef = useRef(0);
 
@@ -389,8 +275,7 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
       const next = mutator(prev);
       if (
         next.nodes === prev.nodes &&
-        next.edges === prev.edges &&
-        next.tagCatalog === prev.tagCatalog
+        next.edges === prev.edges
       ) {
         return;
       }
@@ -398,7 +283,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
       stateRef.current = next;
       setNodes(next.nodes);
       setEdges(next.edges);
-      setTagCatalog(next.tagCatalog);
 
       if (options?.recordHistory !== false) {
         pushCommand(options?.historyLabel ?? defaultLabel, prev, next);
@@ -444,7 +328,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
     stateRef.current = cmd.before;
     setNodes(cmd.before.nodes);
     setEdges(cmd.before.edges);
-    setTagCatalog(cmd.before.tagCatalog);
     reconcileSelection(prev, cmd.before);
     return cmd.label;
   }, [popUndo, reconcileSelection]);
@@ -457,7 +340,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
     stateRef.current = cmd.after;
     setNodes(cmd.after.nodes);
     setEdges(cmd.after.edges);
-    setTagCatalog(cmd.after.tagCatalog);
     reconcileSelection(prev, cmd.after);
     return cmd.label;
   }, [popRedo, reconcileSelection]);
@@ -636,85 +518,106 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
   }, [canvasId]);
 
   // Auto-save to localStorage (keep payload lightweight by storing asset IDs instead of blob/heavy data URLs)
+  const pendingSave = useRef<(() => void) | null>(null);
   useEffect(() => {
-    try {
-      const storageNodes = nodes.map((n) => {
-        const nextData = { ...n.data };
-        if (nextData.videoAssetId && nextData.videoUrl?.startsWith('blob:')) {
-          nextData.videoUrl = undefined;
-        }
-        if (
-          nextData.imageAssetId &&
-          (nextData.imageUrl?.startsWith('blob:') || nextData.imageUrl?.startsWith('data:'))
-        ) {
-          nextData.imageUrl = undefined;
-        }
-        if (
-          nextData.originalImageAssetId &&
-          (nextData.originalImageUrl?.startsWith('blob:') ||
-            nextData.originalImageUrl?.startsWith('data:'))
-        ) {
-          nextData.originalImageUrl = undefined;
-        }
-        if (nextData.imageGroup && nextData.imageGroup.length > 0) {
-          nextData.imageGroup = nextData.imageGroup.map((item) => {
-            const nextItem = { ...item };
-            if (
-              nextItem.imageAssetId &&
-              (nextItem.imageUrl?.startsWith('blob:') || nextItem.imageUrl?.startsWith('data:'))
-            ) {
-              nextItem.imageUrl = undefined;
-            }
-            if (
-              nextItem.originalImageAssetId &&
-              (nextItem.originalImageUrl?.startsWith('blob:') ||
-                nextItem.originalImageUrl?.startsWith('data:'))
-            ) {
-              nextItem.originalImageUrl = undefined;
-            }
-            return nextItem;
-          });
-        }
-        if (nextData.videoGroup && nextData.videoGroup.length > 0) {
-          nextData.videoGroup = nextData.videoGroup.map((item) => {
-            if (item.videoAssetId && item.videoUrl?.startsWith('blob:')) {
-              return { ...item, videoUrl: undefined };
-            }
-            return item;
-          });
-        }
-        if (nextData.promptTokens && nextData.promptTokens.length > 0) {
-          nextData.promptTokens = nextData.promptTokens.map((tok) =>
-            tok.thumbnailUrl?.startsWith('blob:')
-              ? { ...tok, thumbnailUrl: undefined }
-              : tok
-          );
-        }
-        return { ...n, data: nextData };
-      });
-      const snapshot: PersistedCanvasSnapshot = {
-        version: 1,
-        viewport,
-        nodes: storageNodes,
-        edges,
-        tagCatalog,
-        snapToGrid,
-      };
-      if (canvasId) {
-        saveCanvasSnapshotRaw(canvasId, snapshot);
-        onSummaryChangeRef.current?.({
-          canvasId,
-          derivedTitle: deriveCanvasTitle(nodes),
-          nodeCount: nodes.length,
-          edgeCount: edges.length,
+    const flush = () => pendingSave.current?.();
+    const saveWhenHidden = () => {
+      if (document.hidden) flush();
+    };
+    document.addEventListener('visibilitychange', saveWhenHidden);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', saveWhenHidden);
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
+
+  useEffect(() => {
+    const save = () => {
+      pendingSave.current = null;
+      window.clearTimeout(timer);
+      try {
+        const storageNodes = nodes.map((n) => {
+          const nextData = { ...n.data };
+          if (nextData.videoAssetId && nextData.videoUrl?.startsWith('blob:')) {
+            nextData.videoUrl = undefined;
+          }
+          if (
+            nextData.imageAssetId &&
+            (nextData.imageUrl?.startsWith('blob:') || nextData.imageUrl?.startsWith('data:'))
+          ) {
+            nextData.imageUrl = undefined;
+          }
+          if (
+            nextData.originalImageAssetId &&
+            (nextData.originalImageUrl?.startsWith('blob:') ||
+              nextData.originalImageUrl?.startsWith('data:'))
+          ) {
+            nextData.originalImageUrl = undefined;
+          }
+          if (nextData.imageGroup && nextData.imageGroup.length > 0) {
+            nextData.imageGroup = nextData.imageGroup.map((item) => {
+              const nextItem = { ...item };
+              if (
+                nextItem.imageAssetId &&
+                (nextItem.imageUrl?.startsWith('blob:') || nextItem.imageUrl?.startsWith('data:'))
+              ) {
+                nextItem.imageUrl = undefined;
+              }
+              if (
+                nextItem.originalImageAssetId &&
+                (nextItem.originalImageUrl?.startsWith('blob:') ||
+                  nextItem.originalImageUrl?.startsWith('data:'))
+              ) {
+                nextItem.originalImageUrl = undefined;
+              }
+              return nextItem;
+            });
+          }
+          if (nextData.videoGroup && nextData.videoGroup.length > 0) {
+            nextData.videoGroup = nextData.videoGroup.map((item) => {
+              if (item.videoAssetId && item.videoUrl?.startsWith('blob:')) {
+                return { ...item, videoUrl: undefined };
+              }
+              return item;
+            });
+          }
+          if (nextData.promptTokens && nextData.promptTokens.length > 0) {
+            nextData.promptTokens = nextData.promptTokens.map((tok) =>
+              tok.thumbnailUrl?.startsWith('blob:')
+                ? { ...tok, thumbnailUrl: undefined }
+                : tok
+            );
+          }
+          return { ...n, data: nextData };
         });
-      } else {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+        const snapshot: PersistedCanvasSnapshot = {
+          version: 1,
+          viewport,
+          nodes: storageNodes,
+          edges,
+          snapToGrid,
+        };
+        if (canvasId) {
+          saveCanvasSnapshotRaw(canvasId, snapshot);
+          onSummaryChangeRef.current?.({
+            canvasId,
+            derivedTitle: deriveCanvasTitle(nodes),
+            nodeCount: nodes.length,
+            edgeCount: edges.length,
+          });
+        } else {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+        }
+      } catch {
+        // Ignore quota errors (e.g. very large uploaded media)
       }
-    } catch {
-      // Ignore quota errors (e.g. very large uploaded media)
-    }
-  }, [canvasId, viewport, nodes, edges, tagCatalog, snapToGrid]);
+    };
+    const timer = window.setTimeout(save, 180);
+    pendingSave.current = save;
+    return () => window.clearTimeout(timer);
+  }, [canvasId, viewport, nodes, edges, snapToGrid]);
 
   const toggleSnapToGrid = useCallback(() => {
     setSnapToGrid((prev) => !prev);
@@ -788,42 +691,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
       };
     });
   }, []);
-
-  const fitToView = useCallback(
-    (containerWidth: number, containerHeight: number) => {
-      if (nodes.length === 0) {
-        setViewport({ x: containerWidth / 2 - 200, y: containerHeight / 2 - 150, k: 1 });
-        return;
-      }
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const n of nodes) {
-        minX = Math.min(minX, n.x);
-        minY = Math.min(
-          minY,
-          n.type === 'container' || n.type === 'annotation' ? n.y : n.y - 36
-        );
-        maxX = Math.max(maxX, n.x + n.width);
-        maxY = Math.max(maxY, n.y + n.height);
-      }
-      const contentW = Math.max(200, maxX - minX);
-      const contentH = Math.max(200, maxY - minY);
-      const padding = 120;
-      const scaleX = (containerWidth - padding * 2) / contentW;
-      const scaleY = (containerHeight - padding * 2 - 110) / contentH;
-      const nextK = Math.min(1.2, Math.max(MIN_ZOOM, Math.min(scaleX, scaleY)));
-      const centerX = minX + contentW / 2;
-      const centerY = minY + contentH / 2;
-      setViewport({
-        k: nextK,
-        x: containerWidth / 2 - centerX * nextK,
-        y: (containerHeight - 70) / 2 - centerY * nextK,
-      });
-    },
-    [nodes]
-  );
 
   // Node operations
   const addNode = useCallback(
@@ -1600,7 +1467,7 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
       };
 
       const targets = curr.nodes.filter((n) => selectedSet.has(n.id) && !hasSelectedAncestor(n));
-      if (targets.length === 0) return null;
+      if (targets.length < 2) return null;
 
       let minX = Infinity;
       let minY = Infinity;
@@ -1764,14 +1631,16 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
               .map((n) => n.id)
           );
           if (topMostIds.size === 0) return prev;
+          // Moving containers and their descendants cannot be drop targets for one another.
+          const excluded = collectDescendantIds(prev.nodes, movedIds);
+          for (const id of movedIds) excluded.add(id);
+          const findTarget = createDropTargetFinder(prev.nodes, excluded);
 
           let changed = false;
           const nextNodes = prev.nodes.map((n) => {
             if (!topMostIds.has(n.id)) return n;
 
-            const selfAndDescendants = collectDescendantIds(prev.nodes, [n.id]);
-            selfAndDescendants.add(n.id);
-            const targetContainer = findDropTargetContainer(prev.nodes, n, selfAndDescendants);
+            const targetContainer = findTarget(n.x + n.width / 2, n.y + n.height / 2);
             const nextParentId = targetContainer?.id;
 
             if (n.parentId === nextParentId) return n;
@@ -1841,22 +1710,22 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
         let dy = 0;
         switch (alignment) {
           case 'left':
-            dx = Math.round(minX - t.x);
+            dx = minX - t.x;
             break;
           case 'center':
-            dx = Math.round(centerX - t.width / 2 - t.x);
+            dx = centerX - t.width / 2 - t.x;
             break;
           case 'right':
-            dx = Math.round(maxX - t.width - t.x);
+            dx = maxX - t.width - t.x;
             break;
           case 'top':
-            dy = Math.round(minY - t.y);
+            dy = minY - t.y;
             break;
           case 'middle':
-            dy = Math.round(centerY - t.height / 2 - t.y);
+            dy = centerY - t.height / 2 - t.y;
             break;
           case 'bottom':
-            dy = Math.round(maxY - t.height - t.y);
+            dy = maxY - t.height - t.y;
             break;
         }
         if (dx !== 0 || dy !== 0) {
@@ -1942,184 +1811,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
     [applyGraphMutation]
   );
 
-  // Tag Catalog & Visibility Filtering Operations
-  const createOrUpdateTag = useCallback(
-    (rawName: string, color: TagColorId): CanvasTag | null => {
-      const name = rawName.trim();
-      if (!name) return null;
-      let createdOrUpdated: CanvasTag | null = null;
-      applyGraphMutation('配置标签', (prev) => {
-        const existing = prev.tagCatalog.find((t) => t.name === name);
-        if (existing) {
-          if (existing.color === color) {
-            createdOrUpdated = existing;
-            return prev;
-          }
-          createdOrUpdated = { ...existing, color };
-          return {
-            ...prev,
-            tagCatalog: prev.tagCatalog.map((t) =>
-              t.name === name ? { ...t, color } : t
-            ),
-          };
-        }
-        const nextTag: CanvasTag = {
-          id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          name,
-          color,
-        };
-        createdOrUpdated = nextTag;
-        return {
-          ...prev,
-          tagCatalog: [...prev.tagCatalog, nextTag],
-        };
-      });
-      return createdOrUpdated;
-    },
-    [applyGraphMutation]
-  );
-
-  const updateTagColor = useCallback(
-    (tagName: string, color: TagColorId) => {
-      applyGraphMutation('更改标签颜色', (prev) => {
-        const existing = prev.tagCatalog.find((t) => t.name === tagName);
-        if (!existing) {
-          return {
-            ...prev,
-            tagCatalog: [
-              ...prev.tagCatalog,
-              { id: `tag-${Date.now()}`, name: tagName, color },
-            ],
-          };
-        }
-        if (existing.color === color) return prev;
-        return {
-          ...prev,
-          tagCatalog: prev.tagCatalog.map((t) =>
-            t.name === tagName ? { ...t, color } : t
-          ),
-        };
-      });
-    },
-    [applyGraphMutation]
-  );
-
-  const deleteTagFromCatalog = useCallback(
-    (tagName: string) => {
-      applyGraphMutation('删除标签', (prev) => ({
-        ...prev,
-        tagCatalog: prev.tagCatalog.filter((t) => t.name !== tagName),
-        nodes: prev.nodes.map((n) => {
-          if (!n.data.tags?.includes(tagName)) return n;
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              tags: n.data.tags.filter((t) => t !== tagName),
-            },
-          };
-        }),
-      }));
-      setActiveTagFilters((prev) => prev.filter((t) => t !== tagName));
-    },
-    [applyGraphMutation]
-  );
-
-  const toggleNodeTag = useCallback(
-    (nodeId: string, rawTagName: string, preferredColor?: TagColorId) => {
-      const tagName = rawTagName.trim();
-      if (!tagName) return;
-      applyGraphMutation('更新节点标签', (prev) => {
-        const target = prev.nodes.find((n) => n.id === nodeId);
-        if (!target) return prev;
-        const currentTags = target.data.tags ?? [];
-        const hasTag = currentTags.includes(tagName);
-        const nextTags = hasTag
-          ? currentTags.filter((t) => t !== tagName)
-          : [...currentTags, tagName];
-
-        let nextCatalog = prev.tagCatalog;
-        if (!hasTag && !prev.tagCatalog.some((t) => t.name === tagName)) {
-          const fallbackColor =
-            preferredColor ??
-            TAG_COLOR_ORDER[prev.tagCatalog.length % TAG_COLOR_ORDER.length];
-          nextCatalog = [
-            ...prev.tagCatalog,
-            {
-              id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              name: tagName,
-              color: fallbackColor,
-            },
-          ];
-        }
-
-        return {
-          ...prev,
-          tagCatalog: nextCatalog,
-          nodes: prev.nodes.map((n) =>
-            n.id === nodeId
-              ? { ...n, data: { ...n.data, tags: nextTags } }
-              : n
-          ),
-        };
-      });
-    },
-    [applyGraphMutation]
-  );
-
-  const assignTagToNodes = useCallback(
-    (nodeIds: string[], rawTagName: string, preferredColor?: TagColorId): number => {
-      const tagName = rawTagName.trim();
-      if (!tagName || nodeIds.length === 0) return 0;
-      let updatedCount = 0;
-      const targetSet = new Set(nodeIds);
-      applyGraphMutation('批量添加标签', (prev) => {
-        let nextCatalog = prev.tagCatalog;
-        if (!prev.tagCatalog.some((t) => t.name === tagName)) {
-          const fallbackColor =
-            preferredColor ??
-            TAG_COLOR_ORDER[prev.tagCatalog.length % TAG_COLOR_ORDER.length];
-          nextCatalog = [
-            ...prev.tagCatalog,
-            {
-              id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              name: tagName,
-              color: fallbackColor,
-            },
-          ];
-        }
-        const nextNodes = prev.nodes.map((n) => {
-          if (!targetSet.has(n.id)) return n;
-          const currTags = n.data.tags ?? [];
-          if (currTags.includes(tagName)) return n;
-          updatedCount += 1;
-          return {
-            ...n,
-            data: { ...n.data, tags: [...currTags, tagName] },
-          };
-        });
-        if (updatedCount === 0 && nextCatalog === prev.tagCatalog) return prev;
-        return {
-          ...prev,
-          tagCatalog: nextCatalog,
-          nodes: nextNodes,
-        };
-      });
-      return updatedCount;
-    },
-    [applyGraphMutation]
-  );
-
-  const toggleTagFilter = useCallback((tagName: string) => {
-    setActiveTagFilters((prev) =>
-      prev.includes(tagName) ? prev.filter((t) => t !== tagName) : [...prev, tagName]
-    );
-  }, []);
-
-  const clearTagFilters = useCallback(() => {
-    setActiveTagFilters([]);
-  }, []);
-
   // Trigger simulated AI generation on a node (persists promptTokens + promptText and records single atomic history command)
   const generateForNode = useCallback(
     (nodeId: string, promptText: string, promptTokens?: PromptToken[]) => {
@@ -2163,7 +1854,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
         const localizedBefore: CanvasGraphState = {
           nodes: latest.nodes.map((n) => (n.id === nodeId ? beforeNode : n)),
           edges: latest.edges,
-          tagCatalog: latest.tagCatalog,
         };
 
         const patch = simulateNodeGeneration(beforeNode, promptText, referencedNodes);
@@ -2190,92 +1880,15 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
         const localizedAfter: CanvasGraphState = {
           nodes: afterNodes,
           edges: latest.edges,
-          tagCatalog: latest.tagCatalog,
         };
 
         stateRef.current = localizedAfter;
         setNodes(localizedAfter.nodes);
         setEdges(localizedAfter.edges);
-        setTagCatalog(localizedAfter.tagCatalog);
         pushCommand('AI 生成内容', localizedBefore, localizedAfter);
       }, 1150);
     },
     [applyGraphMutation, pushCommand]
-  );
-
-  // Reset & JSON import/export
-  const resetToDefault = useCallback(
-    (_containerWidth?: number, _containerHeight?: number) => {
-      generationEpochRef.current += 1;
-      applyGraphMutation('清空画布', () => ({
-        nodes: DEFAULT_SHOWCASE_NODES,
-        edges: DEFAULT_SHOWCASE_EDGES,
-        tagCatalog: DEFAULT_TAG_CATALOG,
-      }));
-      setActiveTagFilters([]);
-      setSelectedNodeId(null);
-      setSelectedEdgeId(null);
-      setViewport({ x: 0, y: 0, k: 1.0 });
-    },
-    [applyGraphMutation, setSelectedNodeId]
-  );
-
-  const exportJson = useCallback(() => {
-    const snapshot: PersistedCanvasSnapshot = {
-      version: 1,
-      viewport,
-      nodes,
-      edges,
-      tagCatalog,
-    };
-    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `infinite-canvas-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }, [viewport, nodes, edges, tagCatalog]);
-
-  const importJson = useCallback(
-    (jsonText: string): boolean => {
-      try {
-        const parsed = JSON.parse(jsonText) as PersistedCanvasSnapshot;
-        if (
-          parsed &&
-          Array.isArray(parsed.nodes) &&
-          Array.isArray(parsed.edges) &&
-          parsed.viewport &&
-          typeof parsed.viewport.k === 'number'
-        ) {
-          generationEpochRef.current += 1;
-          const normalizedNodes = parsed.nodes.map((n) => normalizeNodeFixedShortEdge(n));
-          const sanitizedEdges = sanitizeEdgesForNodes(normalizedNodes, parsed.edges);
-          const hydratedCatalog = synthesizeTagCatalog(
-            normalizedNodes,
-            Array.isArray(parsed.tagCatalog) ? parsed.tagCatalog : undefined
-          );
-          applyGraphMutation('导入画布', () => ({
-            nodes: normalizedNodes,
-            edges: sanitizedEdges,
-            tagCatalog: hydratedCatalog,
-          }));
-          setActiveTagFilters([]);
-          setViewport({
-            x: parsed.viewport.x,
-            y: parsed.viewport.y,
-            k: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, parsed.viewport.k)),
-          });
-          setSelectedNodeId(null);
-          setSelectedEdgeId(null);
-          return true;
-        }
-        return false;
-      } catch {
-        return false;
-      }
-    },
-    [applyGraphMutation, setSelectedNodeId]
   );
 
   const selectedNodeId = selectedNodeIds.length === 1 ? selectedNodeIds[0] : null;
@@ -2289,9 +1902,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
     viewport,
     nodes,
     edges,
-    tagCatalog,
-    activeTagFilters,
-    tagFilterMode,
     selectedNodeId,
     selectedNodeIds,
     selectedNode,
@@ -2316,7 +1926,6 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
     setViewportState,
     zoomAtPoint,
     setZoomStep,
-    fitToView,
     addNode,
     addUploadedReferencesForNode,
     updateNode,
@@ -2339,19 +1948,8 @@ export function useCanvasState(options?: UseCanvasStateOptions) {
     ungroupContainer,
     reconcileContainerMembership,
     alignNodes,
-    createOrUpdateTag,
-    updateTagColor,
-    deleteTagFromCatalog,
-    toggleNodeTag,
-    assignTagToNodes,
-    toggleTagFilter,
-    clearTagFilters,
-    setTagFilterMode,
     connectEdge,
     cutEdge,
     generateForNode,
-    resetToDefault,
-    exportJson,
-    importJson,
   };
 }

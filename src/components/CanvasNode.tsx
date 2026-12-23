@@ -24,13 +24,11 @@ import {
   captureVideoFrame,
   getAnnotationColorPreset,
   getDimensionsForMediaSize,
-  getTagColorStyle,
   probeVideoDimensions,
   resolveNodeMediaSource,
 } from '../data/presets';
 import {
   CanvasNode,
-  CanvasTag,
   ImageFilterOption,
   ResizeDirection,
 } from '../types/canvas';
@@ -55,9 +53,7 @@ interface CanvasNodeProps {
   isConnectionSource?: boolean;
   isVideoPlaying?: boolean;
   isGroupExpanded?: boolean;
-  viewportScale: number;
   childSummary?: ContainerChildSummary;
-  tagCatalog: CanvasTag[];
   onNodePointerDown: (id: string, e: React.PointerEvent) => void;
   onStartContainerResize?: (
     nodeId: string,
@@ -147,9 +143,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
   isConnectionSource = false,
   isVideoPlaying = false,
   isGroupExpanded = false,
-  viewportScale,
   childSummary,
-  tagCatalog,
   onNodePointerDown,
   onStartContainerResize,
   onStartConnection,
@@ -418,6 +412,8 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
     const target = e.target as HTMLElement;
     if (target.closest('button, input, textarea, [data-no-drag="true"]')) return;
 
+    // The header moves a group. Its empty interior remains a selection surface.
+    if (isContainer && !isCollapsedContainer && !target.closest('[data-group-handle]')) return;
     e.stopPropagation();
     onNodePointerDown(node.id, e);
   };
@@ -556,8 +552,6 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
     e.target.value = '';
   };
 
-  const tagColorMap = new Map(tagCatalog.map((t) => [t.name, t.color]));
-  const nodeTags = node.data.tags ?? [];
 
   const hasImage =
     node.type === 'image' && (Boolean(node.data.imageUrl) || Boolean(node.data.imageAssetId));
@@ -649,9 +643,6 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
   const acceptsIncomingConnection = canNodeAcceptIncomingConnection(node);
   const edits = node.data.imageEdits ?? { filter: 'none', rotation: 0, flipH: false, flipV: false };
 
-  const safeScale = Math.max(0.05, viewportScale);
-  const uiScaleComp = Math.max(0.85, Math.min(1.2, 1 / Math.sqrt(safeScale)));
-
   const TypeIcon =
     node.type === 'container'
       ? Frame
@@ -720,9 +711,9 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
   return (
     <motion.div
       data-node-id={node.id}
-      initial={{ opacity: 0, scale: 0.97 }}
+      initial={{ opacity: 0.75, scale: 0.99 }}
       animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+      transition={{ duration: 0.21, ease: [0.16, 1, 0.3, 1] }}
       style={{
         left: node.x,
         top: node.y,
@@ -792,30 +783,6 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
                 {node.title}
               </span>
             )}
-
-            {nodeTags.length > 0 && !isRenamingTitle && (
-              <div className="flex items-center gap-1.5 ml-0.5 overflow-hidden">
-                {nodeTags.map((tagName) => {
-                  const cStyle = getTagColorStyle(tagColorMap.get(tagName));
-                  return (
-                    <span
-                      key={tagName}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap"
-                      style={{ color: cStyle.textHex }}
-                    >
-                      <span className="text-zinc-600" aria-hidden="true">
-                        ·
-                      </span>
-                      <span
-                        className="w-1.5 h-1.5 rounded-full shrink-0"
-                        style={{ backgroundColor: cStyle.hex }}
-                      />
-                      <span>{tagName}</span>
-                    </span>
-                  );
-                })}
-              </div>
-            )}
           </div>
 
           {/* Subtle aspect/size metadata on hover or selection (unboxed typography) */}
@@ -850,7 +817,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
           style={{
             right: `calc(100% + ${isMultiMediaGroup ? MULTI_MEDIA_WING_PEEK : 0}px)`,
             top: '50%',
-            transform: `translateY(-50%) scale(${1 / safeScale})`,
+            transform: 'translateY(-50%) scale(var(--port-scale, 1))',
             transformOrigin: 'right center',
           }}
           className="absolute z-20 w-[56px] h-[56px] pr-[12px] outline-none flex items-center justify-end pointer-events-auto cursor-crosshair group/input-port"
@@ -861,7 +828,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
             style={{
               transform: `scale(${isConnectionTarget ? 1.2 : 1})`,
             }}
-            className={`w-6 h-6 rounded-[7px] flex items-center justify-center border transition-[opacity,background-color,border-color,color,box-shadow,transform] duration-150 group-focus-visible/input-port:ring-2 group-focus-visible/input-port:ring-[#5E8BFF] ${
+            className={`studio-port w-6 h-6 rounded-full flex items-center justify-center border transition-[opacity,background-color,border-color,color,box-shadow,transform] duration-150 group-focus-visible/input-port:ring-2 group-focus-visible/input-port:ring-[#5E8BFF] ${
               isConnectionTarget
                 ? 'opacity-100 bg-[#5E8BFF]/25 border-[#7AA2FF] text-[#B3CAFF] shadow-[0_0_16px_rgba(94,139,255,0.55)]'
                 : isHovered || (isSelected && !isMultiSelected)
@@ -886,7 +853,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
           style={{
             left: `calc(100% + ${isMultiMediaGroup ? MULTI_MEDIA_WING_PEEK : 0}px)`,
             top: '50%',
-            transform: `translateY(-50%) scale(${1 / safeScale})`,
+            transform: 'translateY(-50%) scale(var(--port-scale, 1))',
             transformOrigin: 'left center',
           }}
           className="absolute z-20 w-[56px] h-[56px] pl-[12px] p-0 bg-transparent border-0 outline-none flex items-center justify-start pointer-events-auto cursor-crosshair group/output-port"
@@ -897,7 +864,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
             style={{
               transform: `scale(${isConnectionSource ? 1.2 : 1})`,
             }}
-            className={`w-6 h-6 rounded-[7px] flex items-center justify-center border transition-[opacity,background-color,border-color,color,box-shadow,transform] duration-150 group-focus-visible/output-port:ring-2 group-focus-visible/output-port:ring-[#5E8BFF] ${
+            className={`studio-port w-6 h-6 rounded-full flex items-center justify-center border transition-[opacity,background-color,border-color,color,box-shadow,transform] duration-150 group-focus-visible/output-port:ring-2 group-focus-visible/output-port:ring-[#5E8BFF] ${
               isConnectionSource
                 ? 'opacity-100 bg-[#5E8BFF]/25 border-[#7AA2FF] text-[#B3CAFF] shadow-[0_0_16px_rgba(94,139,255,0.55)]'
                 : isHovered || (isSelected && !isMultiSelected)
@@ -1536,6 +1503,8 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
               ? annotationPreset.borderHex
               : undefined,
         }}
+        data-card={isContainer || isAnnotation ? undefined : node.type}
+        data-active={isSelected || isDropTarget || isConnectionTarget}
         className={`relative z-[5] w-full h-full overflow-hidden transition-[border-color,box-shadow] duration-150 ${
           isContainer && !isCollapsedContainer
             ? 'rounded-[16px] backdrop-blur-[2px]'
@@ -1619,10 +1588,10 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
                 <span className="absolute bottom-3 left-3 w-2.5 h-2.5 border-b border-l border-white/[0.12]" />
                 <span className="absolute bottom-3 right-3 w-2.5 h-2.5 border-b border-r border-white/[0.12]" />
 
-                <div className="w-11 h-11 rounded-[10px] bg-white/[0.03] border border-white/[0.07] flex items-center justify-center text-zinc-500 group-hover:text-zinc-300 group-hover:border-white/[0.14] transition-colors">
+                <div className="studio-media-icon w-12 h-12 rounded-[15px] bg-white/[0.03] border border-white/[0.07] flex items-center justify-center text-zinc-500 group-hover:text-zinc-300 group-hover:border-white/[0.14] transition-colors">
                   <ImageIcon className="w-5 h-5 stroke-[1.5]" />
                 </div>
-                <span className="text-[11.5px] text-zinc-500 group-hover:text-zinc-400 transition-colors">
+                <span className="text-xs text-zinc-400 group-hover:text-zinc-200 transition-colors">
                   双击上传或选中生成图像
                 </span>
               </div>
@@ -1884,10 +1853,10 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
                 <span className="absolute bottom-3 left-3 w-2.5 h-2.5 border-b border-l border-white/[0.12]" />
                 <span className="absolute bottom-3 right-3 w-2.5 h-2.5 border-b border-r border-white/[0.12]" />
 
-                <div className="w-11 h-11 rounded-[10px] bg-white/[0.03] border border-white/[0.07] flex items-center justify-center text-zinc-500 group-hover:text-zinc-300 group-hover:border-white/[0.14] transition-colors">
+                <div className="studio-media-icon w-12 h-12 rounded-[15px] bg-white/[0.03] border border-white/[0.07] flex items-center justify-center text-zinc-500 group-hover:text-zinc-300 group-hover:border-white/[0.14] transition-colors">
                   <Play className="w-4 h-4 stroke-[1.8] translate-x-[1px]" />
                 </div>
-                <span className="text-[11.5px] text-zinc-500 group-hover:text-zinc-400 transition-colors">
+                <span className="text-xs text-zinc-400 group-hover:text-zinc-200 transition-colors">
                   双击上传或选中生成动态镜头
                 </span>
               </div>
@@ -1904,7 +1873,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
               const el = e.currentTarget;
               if (el.scrollHeight > el.clientHeight) {
                 const rect = el.getBoundingClientRect();
-                const isOnScrollbar = e.clientX - rect.left >= el.clientWidth * viewportScale;
+                const isOnScrollbar = e.clientX - rect.left >= el.clientWidth * rect.width / el.offsetWidth;
                 if (isOnScrollbar) {
                   e.stopPropagation();
                 }
@@ -1919,7 +1888,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
             ) : (
               <div className="h-full flex flex-col justify-between">
                 <span className="text-[13px] text-zinc-500 leading-relaxed">
-                  双击进入专注富文本写作，或选中后通过下方提示词生成脚本...
+                  双击编辑文本，或在下方输入提示词生成脚本。
                 </span>
                 <div className="flex items-center gap-2 text-[11px] text-zinc-600 font-mono-tabular">
                   <span>TEXT</span>
@@ -2009,6 +1978,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
         {isContainer && (
           <div className="w-full h-full flex flex-col">
             <div
+              data-group-handle
               className={`h-10 px-3.5 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing ${
                 isCollapsedContainer ? 'pt-1' : 'border-b border-white/[0.07] bg-white/[0.02]'
               }`}
@@ -2050,29 +2020,6 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
                   <span className="text-[11px] text-zinc-500 font-mono-tabular whitespace-nowrap shrink-0">
                     · {childSummary?.total ?? 0} 节点
                   </span>
-                )}
-                {nodeTags.length > 0 && (
-                  <div className="flex items-center gap-1.5 overflow-hidden">
-                    {nodeTags.map((tagName) => {
-                      const cStyle = getTagColorStyle(tagColorMap.get(tagName));
-                      return (
-                        <span
-                          key={tagName}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap"
-                          style={{ color: cStyle.textHex }}
-                        >
-                          <span className="text-zinc-600" aria-hidden="true">
-                            ·
-                          </span>
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: cStyle.hex }}
-                          />
-                          <span>{tagName}</span>
-                        </span>
-                      );
-                    })}
-                  </div>
                 )}
               </div>
 
@@ -2234,7 +2181,7 @@ export const CanvasNodeComponent: React.FC<CanvasNodeProps> = ({
 
           {isResizing && (
             <div
-              style={{ transform: `scale(${uiScaleComp})`, transformOrigin: 'top right' }}
+              style={{ transform: 'scale(var(--resize-scale, 1))', transformOrigin: 'top right' }}
               className="absolute -bottom-7 right-0 z-30 px-2 py-0.5 rounded-[6px] obsidian-popover border-[#5E8BFF]/45 text-[11px] text-[#B3CAFF] font-mono-tabular pointer-events-none whitespace-nowrap"
             >
               {Math.round(node.width)} × {Math.round(node.height)}

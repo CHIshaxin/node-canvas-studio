@@ -1,10 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { CanvasEdge, CanvasNode, CanvasTag } from '../types/canvas';
+import { CanvasEdge, CanvasNode } from '../types/canvas';
 
 export interface CanvasGraphState {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
-  tagCatalog: CanvasTag[];
 }
 
 export interface CanvasCommand {
@@ -18,22 +17,12 @@ export interface CanvasCommand {
 const MAX_HISTORY_SIZE = 80;
 
 export function areGraphStatesEqual(a: CanvasGraphState, b: CanvasGraphState): boolean {
-  if (a.nodes === b.nodes && a.edges === b.edges && a.tagCatalog === b.tagCatalog) return true;
+  if (a.nodes === b.nodes && a.edges === b.edges) return true;
   if (
     a.nodes.length !== b.nodes.length ||
-    a.edges.length !== b.edges.length ||
-    a.tagCatalog.length !== b.tagCatalog.length
+    a.edges.length !== b.edges.length
   ) {
     return false;
-  }
-
-  for (let i = 0; i < a.tagCatalog.length; i++) {
-    const ta = a.tagCatalog[i];
-    const tb = b.tagCatalog[i];
-    if (ta === tb) continue;
-    if (ta.id !== tb.id || ta.name !== tb.name || ta.color !== tb.color) {
-      return false;
-    }
   }
 
   for (let i = 0; i < a.edges.length; i++) {

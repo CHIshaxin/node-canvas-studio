@@ -1,3 +1,4 @@
+import { GRID_SIZE } from '../utils/viewport';
 import React from 'react';
 import { ViewportState } from '../types/canvas';
 
@@ -7,8 +8,8 @@ interface CanvasGridProps {
 
 export const CanvasGrid: React.FC<CanvasGridProps> = ({ viewport }) => {
   // Adaptive step so dots stay optically calm at every zoom level
-  const baseStep = 24;
-  const effectiveStep = viewport.k < 0.35 ? baseStep * 3 : viewport.k < 0.55 ? baseStep * 2 : baseStep;
+  const multiplier = Math.max(1, 2 ** Math.ceil(Math.log2(12 / (GRID_SIZE * viewport.k))));
+  const effectiveStep = GRID_SIZE * multiplier;
   const scaledSize = effectiveStep * viewport.k;
   const dotRadius = Math.max(0.75, Math.min(1.5, 1.05 * Math.sqrt(viewport.k)));
 
@@ -23,7 +24,7 @@ export const CanvasGrid: React.FC<CanvasGridProps> = ({ viewport }) => {
   const showMajor = viewport.k >= 0.55;
 
   return (
-    <div aria-hidden="true" className="absolute inset-0 pointer-events-none bg-[#08080A]">
+    <div aria-hidden="true" className="absolute inset-0 pointer-events-none bg-[#0c0d11]">
       {/* Subtle overhead studio light gradient for obsidian optical depth */}
       <div
         className="absolute inset-0"
@@ -37,9 +38,9 @@ export const CanvasGrid: React.FC<CanvasGridProps> = ({ viewport }) => {
       <div
         className="absolute inset-0"
         style={{
-          backgroundImage: `radial-gradient(circle, rgba(255, 255, 255, 0.13) ${dotRadius}px, transparent ${dotRadius}px)`,
+          backgroundImage: `radial-gradient(circle, rgba(191, 201, 230, 0.12) ${dotRadius}px, transparent ${dotRadius}px)`,
           backgroundSize: `${scaledSize}px ${scaledSize}px`,
-          backgroundPosition: `${offsetX}px ${offsetY}px`,
+          backgroundPosition: `${offsetX - scaledSize / 2}px ${offsetY - scaledSize / 2}px`,
         }}
       />
 
@@ -48,11 +49,11 @@ export const CanvasGrid: React.FC<CanvasGridProps> = ({ viewport }) => {
         <div
           className="absolute inset-0"
           style={{
-            backgroundImage: `radial-gradient(circle, rgba(161, 185, 255, 0.22) ${
+            backgroundImage: `radial-gradient(circle, rgba(161, 185, 255, 0.12) ${
               dotRadius + 0.35
             }px, transparent ${dotRadius + 0.35}px)`,
             backgroundSize: `${majorScaled}px ${majorScaled}px`,
-            backgroundPosition: `${majorOffsetX}px ${majorOffsetY}px`,
+            backgroundPosition: `${majorOffsetX - majorScaled / 2}px ${majorOffsetY - majorScaled / 2}px`,
           }}
         />
       )}

@@ -9,11 +9,9 @@ import {
   CanvasEdge,
   CanvasNode,
   CanvasNodeData,
-  CanvasTag,
   ImageGroupItem,
   MediaSource,
   NodeType,
-  TagColorId,
   VideoGroupItem,
 } from '../types/canvas';
 
@@ -230,86 +228,6 @@ export function isMultiMediaCollectionNode(node: CanvasNode): boolean {
 export function getNodeHorizontalWingOffset(node: CanvasNode): number {
   return isMultiMediaCollectionNode(node) ? MULTI_MEDIA_WING_PEEK : 0;
 }
-
-export const TAG_COLOR_ORDER: TagColorId[] = [
-  'blue',
-  'emerald',
-  'amber',
-  'rose',
-  'violet',
-  'cyan',
-];
-
-export const TAG_COLOR_PALETTE: Record<
-  TagColorId,
-  {
-    id: TagColorId;
-    name: string;
-    hex: string;
-    textHex: string;
-    bgRgba: string;
-    borderRgba: string;
-  }
-> = {
-  blue: {
-    id: 'blue',
-    name: '晴蓝',
-    hex: '#3B82F6',
-    textHex: '#93C5FD',
-    bgRgba: 'rgba(59, 130, 246, 0.14)',
-    borderRgba: 'rgba(59, 130, 246, 0.35)',
-  },
-  emerald: {
-    id: 'emerald',
-    name: '翠绿',
-    hex: '#10B981',
-    textHex: '#6EE7B7',
-    bgRgba: 'rgba(16, 185, 129, 0.14)',
-    borderRgba: 'rgba(16, 185, 129, 0.35)',
-  },
-  amber: {
-    id: 'amber',
-    name: '琥珀',
-    hex: '#F59E0B',
-    textHex: '#FCD34D',
-    bgRgba: 'rgba(245, 158, 11, 0.14)',
-    borderRgba: 'rgba(245, 158, 11, 0.35)',
-  },
-  rose: {
-    id: 'rose',
-    name: '绯红',
-    hex: '#F43F5E',
-    textHex: '#FDA4AF',
-    bgRgba: 'rgba(244, 63, 94, 0.14)',
-    borderRgba: 'rgba(244, 63, 94, 0.35)',
-  },
-  violet: {
-    id: 'violet',
-    name: '紫罗',
-    hex: '#8B5CF6',
-    textHex: '#C4B5FD',
-    bgRgba: 'rgba(139, 92, 246, 0.14)',
-    borderRgba: 'rgba(139, 92, 246, 0.35)',
-  },
-  cyan: {
-    id: 'cyan',
-    name: '青碧',
-    hex: '#06B6D4',
-    textHex: '#67E8F9',
-    bgRgba: 'rgba(6, 182, 212, 0.14)',
-    borderRgba: 'rgba(6, 182, 212, 0.35)',
-  },
-};
-
-export function getTagColorStyle(color: TagColorId | undefined) {
-  return TAG_COLOR_PALETTE[color ?? 'blue'] ?? TAG_COLOR_PALETTE.blue;
-}
-
-export const DEFAULT_TAG_CATALOG: CanvasTag[] = [
-  { id: 'tag-visual-ref', name: '视觉参考', color: 'blue' },
-  { id: 'tag-hero-shot', name: '核心镜头', color: 'amber' },
-  { id: 'tag-storyboard', name: '分镜脚本', color: 'emerald' },
-];
 
 export const DEFAULT_SHOWCASE_NODES: CanvasNode[] = [];
 

@@ -1,19 +1,19 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
+
+import { MAX_ZOOM, MIN_ZOOM } from '../utils/viewport';
 
 interface ZoomSliderProps {
   value: number;
   onChange: (nextK: number) => void;
 }
 
-const MIN_ZOOM = 0.1;
 const MID_ZOOM = 1.0;
-const MAX_ZOOM = 3.0;
 
 function zoomToRatio(k: number): number {
   const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
   if (clamped <= MID_ZOOM) {
-    return ((clamped - MIN_ZOOM) / (MID_ZOOM - MIN_ZOOM)) * 0.5;
+    return Math.sqrt((clamped - MIN_ZOOM) / (MID_ZOOM - MIN_ZOOM)) * 0.5;
   }
   return 0.5 + ((clamped - MID_ZOOM) / (MAX_ZOOM - MID_ZOOM)) * 0.5;
 }
@@ -22,7 +22,7 @@ function ratioToZoom(ratio: number): number {
   const clamped = Math.min(1, Math.max(0, ratio));
   const raw =
     clamped <= 0.5
-      ? MIN_ZOOM + (clamped / 0.5) * (MID_ZOOM - MIN_ZOOM)
+      ? MIN_ZOOM + (clamped / 0.5) ** 2 * (MID_ZOOM - MIN_ZOOM)
       : MID_ZOOM + ((clamped - 0.5) / 0.5) * (MAX_ZOOM - MID_ZOOM);
   return Math.round(raw * 100) / 100;
 }
@@ -36,8 +36,7 @@ export const ZoomSlider: React.FC<ZoomSliderProps> = ({ value, onChange }) => {
   const clampedValue = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
   const ratio = zoomToRatio(clampedValue);
   const percent = ratio * 100;
-  const formattedValue = clampedValue.toFixed(2);
-  const showBubble = isHovered || isDragging;
+  const formattedValue = Math.round(clampedValue * 100) + '%';
 
   const updateFromClientX = useCallback(
     (clientX: number) => {
@@ -100,7 +99,7 @@ export const ZoomSlider: React.FC<ZoomSliderProps> = ({ value, onChange }) => {
       aria-label="画布缩放倍率"
       aria-valuemin={MIN_ZOOM}
       aria-valuemax={MAX_ZOOM}
-      aria-valuenow={Number(formattedValue)}
+      aria-valuenow={clampedValue}
       aria-valuetext={formattedValue}
       onPointerEnter={() => setIsHovered(true)}
       onPointerLeave={() => setIsHovered(false)}
@@ -113,7 +112,7 @@ export const ZoomSlider: React.FC<ZoomSliderProps> = ({ value, onChange }) => {
         isDragging ? 'cursor-grabbing' : 'cursor-pointer'
       }`}
     >
-      <div ref={trackRef} className="relative w-[68px] h-full flex items-center">
+      <div ref={trackRef} className="relative w-full h-full flex items-center">
         {/* Track capsule */}
         <div className="relative w-full h-[5px] rounded-full bg-white/[0.16] overflow-hidden pointer-events-none">
           <div
@@ -151,57 +150,6 @@ export const ZoomSlider: React.FC<ZoomSliderProps> = ({ value, onChange }) => {
             className="block w-[15px] h-[15px] rounded-full bg-zinc-100 border border-white/90"
           />
         </span>
-
-        {/* Floating live multiplier bubble following thumb */}
-        <div
-          style={{
-            left: `${percent}%`,
-            transition: positionTransition,
-          }}
-          className="absolute bottom-full mb-2.5 -translate-x-1/2 pointer-events-none z-40"
-        >
-          <AnimatePresence>
-            {showBubble && (
-              <motion.div
-                key="zoom-value-bubble"
-                initial={
-                  prefersReducedMotion
-                    ? { opacity: 0 }
-                    : { opacity: 0, y: 5, scale: 0.88 }
-                }
-                animate={{
-                  opacity: 1,
-                  y: isDragging ? -2 : 0,
-                  scale: isDragging ? 1.05 : 1,
-                }}
-                exit={
-                  prefersReducedMotion
-                    ? { opacity: 0 }
-                    : { opacity: 0, y: 4, scale: 0.9 }
-                }
-                transition={{
-                  duration: prefersReducedMotion ? 0.08 : 0.15,
-                  ease: [0.16, 1, 0.3, 1],
-                }}
-                className="min-w-[54px] px-2.5 py-1 rounded-full obsidian-tooltip text-center text-[13px] leading-none font-medium font-mono-tabular text-zinc-100 whitespace-nowrap"
-              >
-                <motion.span
-                  key={formattedValue}
-                  initial={
-                    prefersReducedMotion
-                      ? false
-                      : { opacity: 0.72, y: 1.5 }
-                  }
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.09, ease: [0.16, 1, 0.3, 1] }}
-                  className="inline-block"
-                >
-                  {formattedValue}
-                </motion.span>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
       </div>
     </div>
   );

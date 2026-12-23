@@ -36,7 +36,7 @@ export const AlignmentToolbar: React.FC<AlignmentToolbarProps> = ({ disabled = f
       exit={{ opacity: 0, y: -6, scale: 0.96 }}
       transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed top-[64px] left-1/2 -translate-x-1/2 z-30 h-10 flex items-center gap-0.5 p-1 rounded-[12px] obsidian-chrome select-none"
+      className="selection-alignment fixed top-[64px] left-1/2 -translate-x-1/2 z-30 h-10 flex items-center gap-0.5 p-1 rounded-[12px] obsidian-chrome select-none"
       role="toolbar"
       aria-label="多节点对齐工具栏"
     >

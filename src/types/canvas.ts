@@ -12,16 +12,6 @@ export type AspectRatioOption = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 
 export type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
 
-export type TagColorId = 'blue' | 'emerald' | 'amber' | 'rose' | 'violet' | 'cyan';
-
-export type TagFilterMode = 'any' | 'all';
-
-export interface CanvasTag {
-  id: string;
-  name: string;
-  color: TagColorId;
-}
-
 export type ImageFilterOption = 'none' | 'mono' | 'warm' | 'cinema' | 'vivid';
 
 export interface ImageEditState {
@@ -79,7 +69,6 @@ export interface CanvasNodeData {
   richHtml?: string;
   noteColor?: string;
   annotationFontSize?: 'sm' | 'md' | 'lg';
-  tags?: string[];
 
   // Image node fields
   imageUrl?: string;
@@ -179,6 +168,5 @@ export interface PersistedCanvasSnapshot {
   viewport: ViewportState;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
-  tagCatalog?: CanvasTag[];
   snapToGrid?: boolean;
 }

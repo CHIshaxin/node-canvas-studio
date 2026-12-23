@@ -202,6 +202,17 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
 
   const [promptHasContent, setPromptHasContent] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
+  const dock = useRef<HTMLDivElement>(null);
+  const [highlight, setHighlight] = useState(0);
+  const [dockHeight, setDockHeight] = useState(196);
+  React.useLayoutEffect(() => {
+    const el = dock.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setDockHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
   const [showSlashMenu, setShowSlashMenu] = useState(false);
@@ -359,9 +370,21 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
     syncPromptContentFlag();
   }, [selectedNode.id]);
 
-  const dockWidth = Math.min(608, Math.max(360, containerSize.width - 32));
-  const anchorLeft = (selectedNode.x + selectedNode.width / 2) * viewport.k + viewport.x;
-  const anchorTop = (selectedNode.y + selectedNode.height) * viewport.k + viewport.y + 16;
+  const dockWidth = Math.min(608, containerSize.width - 32);
+  const nodeCenter = (selectedNode.x + selectedNode.width / 2) * viewport.k + viewport.x;
+  const margin = dockWidth / 2 + 16;
+  const anchorLeft = Math.max(margin, Math.min(containerSize.width - margin, nodeCenter));
+  const below = (selectedNode.y + selectedNode.height) * viewport.k + viewport.y + 16;
+  const anchorTop = Math.max(12, Math.min(below, containerSize.height - dockHeight - 68));
+  const dismissMenus = () => {
+    setShowModelMenu(false);
+    setShowRatioMenu(false);
+    setShowLinkPicker(false);
+    setShowMentionMenu(false);
+    setShowSlashMenu(false);
+  };
+
+  useEffect(() => setHighlight(0), [showMentionMenu, showSlashMenu, mentionQuery]);
 
   const filteredMentions = useMemo(() => {
     const q = mentionQuery.trim().toLowerCase();
@@ -456,7 +479,7 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
   const handleSubmit = () => {
     if (!editorRef.current) return;
     const { tokens, text } = serializePromptEditor(editorRef.current);
-    onGenerate(selectedNode.id, text, tokens);
+    if (selectedNode.status !== 'generating') onGenerate(selectedNode.id, text, tokens);
   };
 
   const handleCopyPrompt = async () => {
@@ -503,21 +526,30 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isComposingRef.current || e.nativeEvent.isComposing) return;
+    if ((showSlashMenu || showMentionMenu) && !e.shiftKey) {
+      const options = dock.current?.querySelectorAll<HTMLButtonElement>('[data-highlight]');
+      const count = options?.length ?? 0;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (count) {
+          const next = (highlight + (e.key === 'ArrowDown' ? 1 : -1) + count) % count;
+          setHighlight(next);
+          options?.[next]?.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        options?.[highlight]?.click();
+        return;
+      }
+    }
     if (showMentionMenu) {
       const num = parseInt(e.key, 10);
       if (!Number.isNaN(num) && num >= 1 && num <= filteredMentions.length) {
         e.preventDefault();
         insertMentionChip(filteredMentions[num - 1]);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setShowMentionMenu(false);
-        return;
-      }
-      if (e.key === 'Enter' && filteredMentions.length > 0) {
-        e.preventDefault();
-        insertMentionChip(filteredMentions[0]);
         return;
       }
     }
@@ -566,7 +598,21 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
   return (
     <div
       data-no-drag="true"
-      onPointerDown={(e) => e.stopPropagation()}
+      ref={dock}
+      data-wheel-scroll="true"
+      onKeyDownCapture={e => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Escape' && (showMentionMenu || showSlashMenu || showLinkPicker || showModelMenu || showRatioMenu)) {
+          e.stopPropagation();
+          e.preventDefault();
+          dismissMenus();
+          editorRef.current?.focus();
+        }
+      }}
+      onPointerDown={e => {
+        e.stopPropagation();
+        if (!(e.target as HTMLElement).closest('.studio-composer .obsidian-popover, [aria-expanded]')) dismissMenus();
+      }}
       onDoubleClick={(e) => e.stopPropagation()}
       style={{
         left: anchorLeft,
@@ -581,7 +627,7 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 6, scale: 0.985 }}
         transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full rounded-[16px] obsidian-popover p-3 text-zinc-100"
+        className="studio-composer w-full rounded-[18px] obsidian-popover p-3 text-zinc-100"
       >
         {/* @ Reference Search Dropdown */}
         <AnimatePresence>
@@ -591,6 +637,7 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 4 }}
               transition={{ duration: 0.14 }}
+              style={{ maxHeight: Math.max(120, anchorTop - 24) }}
               className="absolute left-3 bottom-full mb-2 w-80 rounded-[14px] obsidian-popover p-2 z-50"
             >
               <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] bg-black/45 border border-white/[0.08] mb-2">
@@ -613,6 +660,7 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
                   {filteredMentions.map((refNode, idx) => (
                     <button
                       key={refNode.id}
+                      data-highlight={idx === highlight}
                       type="button"
                       onClick={() => insertMentionChip(refNode)}
                       className="w-full flex items-center justify-between px-2 py-1.5 rounded-[8px] hover:bg-white/[0.08] transition-colors cursor-pointer text-left"
@@ -688,12 +736,14 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 4 }}
               transition={{ duration: 0.14 }}
+              style={{ maxHeight: Math.max(120, anchorTop - 24) }}
               className="absolute left-3 bottom-full mb-2 w-72 rounded-[14px] obsidian-popover p-1.5 z-50"
             >
               <div className="px-2 py-1 text-[13px] text-[#9E9EA9]">快捷提示词指令</div>
-              {SLASH_COMMANDS.map((item) => (
+              {SLASH_COMMANDS.map((item, idx) => (
                 <button
                   key={item.cmd}
+                  data-highlight={idx === highlight}
                   type="button"
                   onClick={() => {
                     const el = editorRef.current;
@@ -825,7 +875,8 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
               data-tooltip="关联画布节点或上传本地素材"
               data-tooltip-side="top"
               aria-label="关联画布节点或上传本地素材"
-              onClick={() => setShowLinkPicker((v) => !v)}
+              aria-expanded={showLinkPicker}
+              onClick={() => { dismissMenus(); setShowLinkPicker(!showLinkPicker); }}
               className="w-8 h-8 rounded-[8px] bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-center text-zinc-400 hover:text-zinc-100 transition-colors cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -961,7 +1012,7 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
         <div
           onClick={() => editorRef.current?.focus()}
           className={`relative overflow-y-auto mb-2.5 px-0.5 cursor-text transition-[height] duration-200 ease-out ${
-            isExpanded ? 'h-[220px]' : 'h-[76px]'
+            isExpanded ? 'h-[min(220px,32vh)]' : 'h-[76px]'
           }`}
         >
           {!promptHasContent && !isComposing && (
@@ -982,6 +1033,9 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
           )}
           <div
             ref={editorRef}
+            role="textbox"
+            aria-label="生成提示词"
+            aria-multiline="true"
             contentEditable
             suppressContentEditableWarning
             onInput={handleInput}
@@ -995,7 +1049,7 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
               setIsComposing(false);
               handleInput();
             }}
-            className="relative z-10 w-full min-h-full py-0.5 bg-transparent text-[13.5px] leading-[24px] text-zinc-100 caret-zinc-100 outline-none break-words cursor-text select-text"
+            className="relative z-10 w-full min-h-full py-0.5 bg-transparent text-[13.5px] leading-[24px] text-zinc-100 caret-blue-400 outline-none break-words cursor-text select-text"
           />
         </div>
 
@@ -1006,9 +1060,10 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
             <div className="relative">
               <button
                 type="button"
+                aria-expanded={showModelMenu}
                 onClick={() => {
-                  setShowModelMenu((v) => !v);
-                  setShowRatioMenu(false);
+                  dismissMenus();
+                  setShowModelMenu(!showModelMenu);
                 }}
                 className="h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] hover:bg-white/[0.07] text-xs font-medium text-zinc-200 transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -1049,9 +1104,10 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
                 <div className="relative">
                   <button
                     type="button"
+                    aria-expanded={showRatioMenu}
                     onClick={() => {
-                      setShowRatioMenu((v) => !v);
-                      setShowModelMenu(false);
+                      dismissMenus();
+                      setShowRatioMenu(!showRatioMenu);
                     }}
                     className="h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] hover:bg-white/[0.07] text-xs font-medium text-zinc-200 font-mono-tabular transition-colors cursor-pointer whitespace-nowrap"
                   >
@@ -1198,11 +1254,12 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
 
             <button
               type="button"
+              aria-label="生成"
               data-tooltip={selectedNode.status === 'ready' ? '修改提示词并重新生成' : '开始生成'}
               data-tooltip-side="top"
               onClick={handleSubmit}
               disabled={selectedNode.status === 'generating'}
-              className="group/submit h-8 flex items-center gap-2 pl-3 pr-1 rounded-[9px] border bg-white/[0.07] border-white/[0.1] text-zinc-300 hover:bg-white/[0.12] hover:border-white/[0.16] hover:text-zinc-100 transition-colors cursor-pointer disabled:opacity-45"
+              className="studio-submit group/submit h-8 flex items-center gap-2 pl-3 pr-1 rounded-[9px] border bg-white/[0.07] border-white/[0.1] text-zinc-300 hover:bg-white/[0.12] hover:border-white/[0.16] hover:text-zinc-100 transition-colors cursor-pointer disabled:opacity-45"
             >
               <span className="text-[11.5px] font-semibold font-mono-tabular">{creditCost}</span>
               <span className="w-6 h-6 rounded-[6px] flex items-center justify-center bg-white/[0.1] text-zinc-300 group-hover/submit:bg-white/[0.16] group-hover/submit:text-white transition-colors">

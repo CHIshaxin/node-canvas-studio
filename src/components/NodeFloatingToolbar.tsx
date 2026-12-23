@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Check,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
@@ -11,7 +10,6 @@ import {
   Pause,
   Play,
   SlidersHorizontal,
-  Tag,
   Trash2,
   Type,
   Ungroup,
@@ -20,18 +18,13 @@ import {
 import {
   ANNOTATION_COLORS,
   NOTE_COLORS,
-  TAG_COLOR_ORDER,
-  TAG_COLOR_PALETTE,
   getAnnotationColorPreset,
   getDimensionsForMediaSize,
-  getTagColorStyle,
   probeVideoDimensions,
   resolveNodeMediaSource,
 } from '../data/presets';
 import {
   CanvasNode,
-  CanvasTag,
-  TagColorId,
   ViewportState,
 } from '../types/canvas';
 import { saveMediaBlob } from '../utils/mediaStore';
@@ -39,7 +32,7 @@ import { saveMediaBlob } from '../utils/mediaStore';
 interface NodeFloatingToolbarProps {
   node: CanvasNode;
   viewport: ViewportState;
-  tagCatalog: CanvasTag[];
+  containerSize: { width: number; height: number };
   isVideoPlaying: boolean;
   isVideoDownloading: boolean;
   onToggleVideoPlay: (nodeId: string) => void;
@@ -49,7 +42,6 @@ interface NodeFloatingToolbarProps {
     updater: (node: CanvasNode) => CanvasNode,
     options?: { recordHistory?: boolean; historyLabel?: string }
   ) => void;
-  onToggleNodeTag: (nodeId: string, tagName: string, preferredColor?: TagColorId) => void;
   onDeleteNode: (id: string) => void;
   onDuplicateNode: (id: string) => void;
   onToggleCollapse: (id: string) => void;
@@ -62,13 +54,12 @@ interface NodeFloatingToolbarProps {
 export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
   node,
   viewport,
-  tagCatalog,
+  containerSize,
   isVideoPlaying,
   isVideoDownloading,
   onToggleVideoPlay,
   onDownloadVideo,
   onUpdateNode,
-  onToggleNodeTag,
   onDeleteNode,
   onDuplicateNode,
   onToggleCollapse,
@@ -79,9 +70,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
 }) => {
   const [showColorMenu, setShowColorMenu] = useState(false);
   const [showFontMenu, setShowFontMenu] = useState(false);
-  const [showTagInput, setShowTagInput] = useState(false);
-  const [tagDraft, setTagDraft] = useState('');
-  const [tagDraftColor, setTagDraftColor] = useState<TagColorId>('blue');
   const [customHexDraft, setCustomHexDraft] = useState('#FEF08A');
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -90,22 +78,19 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
   useEffect(() => {
     setShowColorMenu(false);
     setShowFontMenu(false);
-    setShowTagInput(false);
-    setTagDraft('');
   }, [node.id]);
 
   useEffect(() => {
-    if (!showColorMenu && !showFontMenu && !showTagInput) return;
+    if (!showColorMenu && !showFontMenu) return;
     const handleOutside = (e: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setShowColorMenu(false);
         setShowFontMenu(false);
-        setShowTagInput(false);
       }
     };
     window.addEventListener('pointerdown', handleOutside, true);
     return () => window.removeEventListener('pointerdown', handleOutside, true);
-  }, [showColorMenu, showFontMenu, showTagInput]);
+  }, [showColorMenu, showFontMenu]);
 
   const isContainer = node.type === 'container';
   const isAnnotation = node.type === 'annotation';
@@ -118,7 +103,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
       Boolean(node.data.videoAssetId) ||
       Boolean(node.data.isSimulatedVideo));
   const isUploadedMedia = resolveNodeMediaSource(node) === 'uploaded';
-  const nodeTags = node.data.tags ?? [];
   const annotationPreset = isAnnotation ? getAnnotationColorPreset(node.data.noteColor) : null;
   const isCustomAnnotationColor = Boolean(
     isAnnotation &&
@@ -129,7 +113,17 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
   );
   const annotationFontSize = node.data.annotationFontSize ?? 'md';
 
-  const screenLeft = (node.x + node.width / 2) * viewport.k + viewport.x;
+  const [barWidth, setBarWidth] = useState(0);
+  React.useLayoutEffect(() => {
+    const bar = rootRef.current;
+    if (!bar) return;
+    const observer = new ResizeObserver(() => setBarWidth(bar.offsetWidth));
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
+  const margin = Math.max(barWidth / 2, 128) + 12;
+  const center = (node.x + node.width / 2) * viewport.k + viewport.x;
+  const screenLeft = Math.max(margin, Math.min(containerSize.width - margin, center));
   const headerClearance = isContainer || isAnnotation ? 14 : 28 * viewport.k + 10;
   const screenTop = node.y * viewport.k + viewport.y - headerClearance;
 
@@ -217,18 +211,7 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
     a.click();
   };
 
-  const handleAddTag = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = tagDraft.trim();
-    if (!cleaned) return;
-    if (!(node.data.tags ?? []).includes(cleaned)) {
-      onToggleNodeTag(node.id, cleaned, tagDraftColor);
-    }
-    setTagDraft('');
-    const nextIdx = (TAG_COLOR_ORDER.indexOf(tagDraftColor) + 1) % TAG_COLOR_ORDER.length;
-    setTagDraftColor(TAG_COLOR_ORDER[nextIdx]);
-  };
-
+  const menuPosition = screenTop < 310 ? 'top-12' : 'bottom-12';
   const barClass =
     'relative h-10 flex items-center gap-0.5 p-1 rounded-[12px] obsidian-chrome text-zinc-200';
   const iconBtnClass =
@@ -239,14 +222,22 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
   return (
     <div
       ref={rootRef}
+      data-wheel-scroll="true"
+      onKeyDown={e => {
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
+        if (!showColorMenu && !showFontMenu) return;
+        e.stopPropagation();
+        setShowColorMenu(false);
+        setShowFontMenu(false);
+      }}
       data-no-drag="true"
       onPointerDown={(e) => e.stopPropagation()}
       style={{
         left: screenLeft,
-        top: screenTop,
+        top: Math.max(106, screenTop),
         transform: 'translate(-50%, -100%)',
       }}
-      className="fixed z-40 flex items-center select-none"
+      className="studio-floating fixed z-[41] flex items-center select-none"
     >
       <input
         ref={fileInputRef}
@@ -272,18 +263,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
           <span className="w-px h-4 bg-white/[0.08] mx-0.5" aria-hidden="true" />
           <button
             type="button"
-            data-tooltip="管理标签"
-            data-tooltip-side="top"
-            aria-label="管理标签"
-            onClick={() => setShowTagInput((v) => !v)}
-            className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
-              showTagInput ? 'bg-[#5E8BFF]/20 text-[#93B4FF]' : 'text-zinc-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <Tag className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
             data-tooltip="删除节点"
             data-tooltip-side="top"
             aria-label="删除节点"
@@ -305,7 +284,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
                 data-tooltip="横向展开查看全部图片"
                 data-tooltip-side="top"
                 onClick={() => {
-                  setShowTagInput(false);
                   onExpandImageGroup(node.id);
                 }}
                 className="h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] hover:bg-[#5E8BFF]/18 text-xs font-medium text-[#9DBBFF] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
@@ -322,7 +300,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
             data-tooltip-side="top"
             aria-label="编辑图片"
             onClick={() => {
-              setShowTagInput(false);
               onOpenImageEditor(node.id);
             }}
             className={iconBtnClass}
@@ -344,18 +321,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
 
           <span className="w-px h-4 bg-white/[0.08] mx-0.5" aria-hidden="true" />
 
-          <button
-            type="button"
-            data-tooltip="管理标签"
-            data-tooltip-side="top"
-            aria-label="管理标签"
-            onClick={() => setShowTagInput((v) => !v)}
-            className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
-              showTagInput ? 'bg-[#5E8BFF]/20 text-[#93B4FF]' : 'text-zinc-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <Tag className="w-3.5 h-3.5" />
-          </button>
           <button
             type="button"
             data-tooltip="复制节点"
@@ -402,7 +367,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
             aria-label="卡片底色"
             onClick={() => {
               setShowColorMenu((v) => !v);
-              setShowTagInput(false);
             }}
             className={iconBtnClass}
           >
@@ -419,21 +383,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
 
           <span className="w-px h-4 bg-white/[0.08] mx-0.5" aria-hidden="true" />
 
-          <button
-            type="button"
-            data-tooltip="管理标签"
-            data-tooltip-side="top"
-            aria-label="管理标签"
-            onClick={() => {
-              setShowTagInput((v) => !v);
-              setShowColorMenu(false);
-            }}
-            className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
-              showTagInput ? 'bg-[#5E8BFF]/20 text-[#93B4FF]' : 'text-zinc-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <Tag className="w-3.5 h-3.5" />
-          </button>
           <button
             type="button"
             data-tooltip="复制文本节点"
@@ -466,7 +415,7 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
           </button>
 
           {showColorMenu && (
-            <div className="absolute bottom-12 left-0 flex items-center gap-1.5 p-1.5 rounded-[11px] obsidian-popover">
+            <div className={`absolute ${menuPosition} max-h-[52vh] overflow-y-auto left-0 flex items-center gap-1.5 p-1.5 rounded-[11px] obsidian-popover`}>
               {NOTE_COLORS.map((c) => (
                 <button
                   key={c.hex}
@@ -539,7 +488,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
                 setCustomHexDraft(annotationPreset.hex);
                 setShowColorMenu((v) => !v);
                 setShowFontMenu(false);
-                setShowTagInput(false);
               }}
               style={{
                 background:
@@ -569,7 +517,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
             onClick={() => {
               setShowFontMenu((v) => !v);
               setShowColorMenu(false);
-              setShowTagInput(false);
             }}
             className={`h-8 px-2.5 rounded-[8px] flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               showFontMenu ? 'bg-[#5E8BFF]/20 text-[#93B4FF]' : 'hover:bg-white/[0.08] text-zinc-200'
@@ -587,22 +534,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
 
           <span className="w-px h-4 bg-white/[0.08] mx-0.5" aria-hidden="true" />
 
-          <button
-            type="button"
-            data-tooltip="管理标签"
-            data-tooltip-side="top"
-            aria-label="管理标签"
-            onClick={() => {
-              setShowTagInput((v) => !v);
-              setShowColorMenu(false);
-              setShowFontMenu(false);
-            }}
-            className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
-              showTagInput ? 'bg-[#5E8BFF]/20 text-[#93B4FF]' : 'text-zinc-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <Tag className="w-3.5 h-3.5" />
-          </button>
           <button
             type="button"
             data-tooltip="复制注释"
@@ -643,7 +574,7 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
                   setShowColorMenu(false);
                 }
               }}
-              className="absolute bottom-12 left-0 w-56 p-2.5 rounded-[14px] obsidian-popover space-y-2"
+              className={`absolute ${menuPosition} max-h-[52vh] overflow-y-auto left-0 w-56 p-2.5 rounded-[14px] obsidian-popover space-y-2`}
             >
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
                 <span>自定义便签颜色</span>
@@ -705,7 +636,7 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
           )}
 
           {showFontMenu && (
-            <div className="absolute bottom-12 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 rounded-[12px] obsidian-popover">
+            <div className={`absolute ${menuPosition} max-h-[52vh] overflow-y-auto left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 rounded-[12px] obsidian-popover`}>
               {(
                 [
                   { id: 'sm', label: '小号 13px' },
@@ -751,7 +682,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
                 data-tooltip="横向展开查看全部视频"
                 data-tooltip-side="top"
                 onClick={() => {
-                  setShowTagInput(false);
                   onExpandImageGroup(node.id);
                 }}
                 className="h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] hover:bg-[#5E8BFF]/18 text-xs font-medium text-[#9DBBFF] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
@@ -808,18 +738,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
             </>
           )}
           <span className="w-px h-4 bg-white/[0.08] mx-0.5" aria-hidden="true" />
-          <button
-            type="button"
-            data-tooltip="管理标签"
-            data-tooltip-side="top"
-            aria-label="管理标签"
-            onClick={() => setShowTagInput((v) => !v)}
-            className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
-              showTagInput ? 'bg-[#5E8BFF]/20 text-[#93B4FF]' : 'text-zinc-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <Tag className="w-3.5 h-3.5" />
-          </button>
           <button
             type="button"
             data-tooltip="复制节点"
@@ -880,18 +798,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
 
           <button
             type="button"
-            data-tooltip="管理分组标签"
-            data-tooltip-side="top"
-            aria-label="管理分组标签"
-            onClick={() => setShowTagInput((v) => !v)}
-            className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
-              showTagInput ? 'bg-[#5E8BFF]/20 text-[#93B4FF]' : 'text-zinc-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <Tag className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
             data-tooltip="复制分组"
             data-tooltip-side="top"
             aria-label="复制分组"
@@ -910,86 +816,6 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
-        </div>
-      )}
-
-      {/* Upward Color-Coded Tag Selector & Creator Popover */}
-      {showTagInput && (
-        <div className="absolute bottom-12 left-1/2 -translate-x-1/2 w-[256px] p-2.5 rounded-[14px] obsidian-popover space-y-2">
-          {tagCatalog.length > 0 && (
-            <div className="max-h-[140px] overflow-y-auto space-y-0.5">
-              {tagCatalog.map((tag) => {
-                const assigned = nodeTags.includes(tag.name);
-                const cStyle = getTagColorStyle(tag.color);
-                return (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    onClick={() => onToggleNodeTag(node.id, tag.name, tag.color)}
-                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-[7px] text-xs transition-colors cursor-pointer ${
-                      assigned
-                        ? 'bg-[#5E8BFF]/14 text-zinc-100'
-                        : 'text-zinc-300 hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: cStyle.hex }}
-                    />
-                    <span className="truncate flex-1 text-left">{tag.name}</span>
-                    {assigned && <Check className="w-3.5 h-3.5 text-[#7AA2FF] shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <form
-            onSubmit={handleAddTag}
-            className={`space-y-1.5 ${tagCatalog.length > 0 ? 'pt-2 border-t border-white/[0.07]' : ''}`}
-          >
-            <div className="flex items-center gap-1.5">
-              <input
-                autoFocus
-                value={tagDraft}
-                onChange={(e) => setTagDraft(e.target.value)}
-                placeholder="输入新标签回车..."
-                className="flex-1 min-w-0 px-2.5 py-1 text-xs bg-black/45 border border-white/10 rounded-[7px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-[#5E8BFF]"
-              />
-              <button
-                type="submit"
-                disabled={!tagDraft.trim()}
-                className="px-2.5 py-1 text-xs bg-[#5E8BFF] disabled:opacity-40 text-white rounded-[7px] hover:bg-[#7098FF] cursor-pointer whitespace-nowrap shrink-0"
-              >
-                添加
-              </button>
-            </div>
-            <div className="flex items-center justify-between px-0.5">
-              <span className="text-[11px] text-zinc-500">配色</span>
-              <div className="flex items-center gap-1.5">
-                {TAG_COLOR_ORDER.map((cId) => {
-                  const palette = TAG_COLOR_PALETTE[cId];
-                  const active = tagDraftColor === cId;
-                  return (
-                    <button
-                      key={cId}
-                      type="button"
-                      data-tooltip={palette.name}
-                      data-tooltip-side="top"
-                      aria-label={palette.name}
-                      onClick={() => setTagDraftColor(cId)}
-                      style={{ backgroundColor: palette.hex }}
-                      className={`w-3.5 h-3.5 rounded-full cursor-pointer transition-transform ${
-                        active
-                          ? 'ring-2 ring-white ring-offset-1 ring-offset-[#16161C] scale-110'
-                          : 'opacity-75 hover:opacity-100'
-                      }`}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          </form>
         </div>
       )}
     </div>

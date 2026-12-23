@@ -1,5 +1,8 @@
+import { OverviewNode } from './components/OverviewNode';
+import { MIN_ZOOM } from './utils/viewport';
+import { usePointerGesture } from './hooks/usePointerGesture';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Frame, Tag, Trash2, Upload, X } from 'lucide-react';
+import { Copy, Frame, Trash2, Upload, X } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { AlignmentToolbar } from './components/AlignmentToolbar';
 import { CanvasEdges } from './components/CanvasEdges';
@@ -9,7 +12,7 @@ import { CanvasNodeComponent, ContainerChildSummary } from './components/CanvasN
 import { CanvasSidebar } from './components/CanvasSidebar';
 import { CanvasToolMode, CanvasToolbar } from './components/CanvasToolbar';
 import { ContextMenus } from './components/ContextMenus';
-import { EmptyCanvasPrompt } from './components/EmptyCanvasPrompt';
+import { CreationDock, EmptyCanvasPrompt } from './components/EmptyCanvasPrompt';
 import { GlobalTooltipLayer } from './components/GlobalTooltipLayer';
 import { ImageEditBakeResult, ImageEditorModal } from './components/ImageEditorModal';
 import { NodeFloatingToolbar } from './components/NodeFloatingToolbar';
@@ -30,8 +33,8 @@ import {
   CanvasSummaryPayload,
   UploadedReferenceDraft,
   collectDescendantIds,
-  findDropTargetContainer,
-  getCombinedHiddenNodeIds,
+  createDropTargetFinder,
+  getHiddenNodeIds,
   getTopmostCollapsedAncestor,
   snapToGridValue,
   useCanvasState,
@@ -77,6 +80,22 @@ const NODE_DEFAULT_HALF_SIZE: Record<NodeType, { hw: number; hh: number }> = {
   container: { hw: 240, hh: 180 },
 };
 
+const NodeCard = React.memo(CanvasNodeComponent);
+type NodeProps = React.ComponentProps<typeof CanvasNodeComponent>;
+type NodeActions = Pick<NodeProps, Extract<keyof NodeProps, `on${string}`>>;
+
+// Keep card props stable without closing over an old selection or viewport.
+function useNodeActions(actions: NodeActions): NodeActions {
+  const current = useRef(actions);
+  React.useLayoutEffect(() => { current.current = actions; });
+  return useMemo(() => Object.fromEntries(
+    Object.keys(current.current).map(key => [key, (...args: unknown[]) => {
+      const handler = current.current[key as keyof NodeActions] as (...values: unknown[]) => void;
+      handler(...args);
+    }])
+  ) as NodeActions, []);
+}
+
 interface CanvasWorkspaceProps {
   canvasId: string;
   allCanvasIds: string[];
@@ -91,13 +110,12 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     viewport,
     nodes,
     edges,
-    tagCatalog,
-    activeTagFilters,
-    tagFilterMode,
     selectedNodeIds,
     selectedNode,
     selectedEdgeId,
     snapToGrid,
+    canUndo,
+    canRedo,
     undo,
     redo,
     captureSnapshot,
@@ -112,7 +130,6 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     setViewportState,
     zoomAtPoint,
     setZoomStep,
-    fitToView,
     addNode,
     addUploadedReferencesForNode,
     updateNode,
@@ -133,20 +150,9 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     ungroupContainer,
     reconcileContainerMembership,
     alignNodes,
-    createOrUpdateTag,
-    updateTagColor,
-    deleteTagFromCatalog,
-    toggleNodeTag,
-    assignTagToNodes,
-    toggleTagFilter,
-    clearTagFilters,
-    setTagFilterMode,
     connectEdge,
     cutEdge,
     generateForNode,
-    resetToDefault,
-    exportJson,
-    importJson,
   } = useCanvasState({
     canvasId,
     allCanvasIds,
@@ -157,10 +163,11 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
   viewportRef.current = viewport;
   const textEditBeforeSnapshotRef = useRef<CanvasGraphState | null>(null);
   const inlineEditBeforeSnapshotRef = useRef<CanvasGraphState | null>(null);
-  const quickAddCascadeRef = useRef(0);
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const openUpload = () => uploadInput.current?.click();
 
   const [toolMode, setToolMode] = useState<CanvasToolMode>('select');
-  const [showMiniMap, setShowMiniMap] = useState(true);
+  const [showMiniMap, setShowMiniMap] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
   const fileDragCounterRef = useRef(0);
@@ -191,12 +198,39 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
   useEffect(() => cancelFocusAnimation, [cancelFocusAnimation]);
 
+  const animateView = useCallback((targetX: number, targetY: number, targetK: number) => {
+    cancelFocusAnimation();
+    if (prefersReducedMotion) {
+      setViewportState({ x: targetX, y: targetY, k: targetK });
+      return;
+    }
+
+    const start = { ...viewportRef.current };
+    const startTime = performance.now();
+    const durationMs = 240;
+
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startTime) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setViewportState({
+        x: start.x + (targetX - start.x) * eased,
+        y: start.y + (targetY - start.y) * eased,
+        k: start.k + (targetK - start.k) * eased,
+      });
+      if (t < 1) {
+        focusAnimRef.current = window.requestAnimationFrame(step);
+      } else {
+        focusAnimRef.current = 0;
+      }
+    };
+
+    focusAnimRef.current = window.requestAnimationFrame(step);
+  }, [cancelFocusAnimation, prefersReducedMotion, setViewportState]);
+
   const focusNode = useCallback(
     (nodeId: string) => {
       const target = nodes.find((n) => n.id === nodeId);
       if (!target) return;
-      cancelFocusAnimation();
-
       const isUploaded = isUploadedMediaNode(target);
       const topSafe = 112;
       const bottomSafe = isUploaded ? 84 : 168;
@@ -210,33 +244,9 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       const targetX = centerScreenX - (target.x + target.width / 2) * targetK;
       const targetY = centerScreenY - (target.y + target.height / 2) * targetK;
 
-      if (prefersReducedMotion) {
-        setViewportState({ x: targetX, y: targetY, k: targetK });
-        return;
-      }
-
-      const start = { ...viewportRef.current };
-      const startTime = performance.now();
-      const durationMs = 280;
-
-      const step = (now: number) => {
-        const t = Math.min(1, (now - startTime) / durationMs);
-        const eased = 1 - Math.pow(1 - t, 3);
-        setViewportState({
-          x: start.x + (targetX - start.x) * eased,
-          y: start.y + (targetY - start.y) * eased,
-          k: start.k + (targetK - start.k) * eased,
-        });
-        if (t < 1) {
-          focusAnimRef.current = window.requestAnimationFrame(step);
-        } else {
-          focusAnimRef.current = 0;
-        }
-      };
-
-      focusAnimRef.current = window.requestAnimationFrame(step);
+      animateView(targetX, targetY, targetK);
     },
-    [nodes, containerSize.width, containerSize.height, prefersReducedMotion, cancelFocusAnimation, setViewportState]
+    [nodes, containerSize.width, containerSize.height, animateView]
   );
   const [playingVideoIds, setPlayingVideoIds] = useState<Set<string>>(() => new Set());
   const [downloadingVideoIds, setDownloadingVideoIds] = useState<Set<string>>(() => new Set());
@@ -303,21 +313,43 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
   const handleQuickAddNode = useCallback(
     (type: NodeType) => {
-      const world = screenToWorld(containerSize.width / 2, containerSize.height / 2);
       const half = NODE_DEFAULT_HALF_SIZE[type];
-      const step = quickAddCascadeRef.current % 5;
-      quickAddCascadeRef.current += 1;
-      const offset = step * 28;
-      addNode(type, Math.round(world.x - half.hw + offset), Math.round(world.y - half.hh + offset));
+      const hasComposer = type === 'image' || type === 'video' || type === 'text';
+      const centerY = Math.max(containerSize.height / 2 - (hasComposer ? 96 : 0),
+        Math.min(containerSize.height / 2, half.hh * viewport.k + 120));
+      const world = screenToWorld(containerSize.width / 2, centerY);
+      const dx = half.hw * 2 + 96;
+      const dy = half.hh * 2 + 72;
+      const candidates = [[0, 0], [dx, 0], [-dx, 0], [0, dy], [0, -dy],
+        [dx, dy], [-dx, dy], [dx, -dy], [-dx, -dy]];
+      const slot = candidates.find(([x, y]) =>
+        (Math.abs(x) + half.hw) * viewport.k <= containerSize.width / 2 - 64 &&
+        centerY + (y - half.hh) * viewport.k >= 96 &&
+        centerY + (y + half.hh) * viewport.k <= containerSize.height - (hasComposer ? 250 : 56) &&
+        nodes.every(n =>
+          Math.abs(n.x + n.width / 2 - world.x - x) >= n.width / 2 + half.hw + 80 ||
+          Math.abs(n.y + n.height / 2 - world.y - y) >= n.height / 2 + half.hh + 36
+        )
+      );
+      let [ox, oy] = slot ?? [0, 0];
+      if (!slot && nodes.length) {
+        // Keep the active row in view when there is no room beside the current node.
+        for (const node of [...nodes].sort((a, b) => a.x - b.x)) {
+          if (Math.abs(node.y + node.height / 2 - world.y) >= half.hh + node.height / 2 + 36) continue;
+          if (node.x > world.x + ox + half.hw + 96) break;
+          ox = Math.max(ox, node.x + node.width + 96 + half.hw - world.x);
+        }
+        const room = Math.max(0, containerSize.width / 2 - half.hw * viewport.k - 72);
+        const shift = Math.max(0, ox * viewport.k - room);
+        if (shift) panBy(-shift, 0);
+      }
+      addNode(type, Math.round(world.x - half.hw + ox), Math.round(world.y - half.hh + oy));
       setToolMode('select');
     },
-    [screenToWorld, containerSize.width, containerSize.height, addNode]
+    [screenToWorld, containerSize.width, containerSize.height, addNode, nodes, viewport.k, panBy]
   );
 
-  const hiddenNodeIds = useMemo(
-    () => getCombinedHiddenNodeIds(nodes, activeTagFilters, tagFilterMode),
-    [nodes, activeTagFilters, tagFilterMode]
-  );
+  const hiddenNodeIds = useMemo(() => getHiddenNodeIds(nodes), [nodes]);
 
   useEffect(() => {
     setSelectedNodeIds((prev) => {
@@ -355,6 +387,31 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     return () => ro.disconnect();
   }, []);
 
+  const fitView = useCallback((selectionOnly = false) => {
+    const { width, height } = containerSize;
+    const selected = selectionOnly ? new Set(selectedNodeIds) : null;
+    const targets = nodes.filter(n => !hiddenNodeIds.has(n.id) && (!selected || selected.has(n.id)));
+    if (!targets.length) {
+      if (!selectionOnly) animateView(width / 2 - 200, height / 2 - 150, 1);
+      return;
+    }
+    if (selectionOnly && targets.length === 1) {
+      focusNode(targets[0].id);
+      return;
+    }
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const n of targets) {
+      const wing = getNodeHorizontalWingOffset(n);
+      left = Math.min(left, n.x - wing);
+      top = Math.min(top, n.y - (n.type === 'container' || n.type === 'annotation' ? 0 : 32));
+      right = Math.max(right, n.x + n.width + wing);
+      bottom = Math.max(bottom, n.y + n.height);
+    }
+    const k = Math.max(MIN_ZOOM, Math.min(selectionOnly ? 2.5 : 1.2,
+      (width - 168) / (right - left), (height - 260) / (bottom - top)));
+    animateView((width - (left + right) * k) / 2, (height + 32 - (top + bottom) * k) / 2, k);
+  }, [containerSize, nodes, hiddenNodeIds, selectedNodeIds, focusNode, animateView]);
+
   // Auto-collapse expanded multi-media strip if node disappears, loses group state, or selection changes
   useEffect(() => {
     if (!expandedGroupNodeId) return;
@@ -371,15 +428,21 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    let frame = 0;
+    let delta = 0;
+    let sx = 0;
+    let sy = 0;
+    let dx = 0;
+    const locked = isDraggingNode || isPanning || !!marqueeBox || !!resizingNodeId;
     const handleWheel = (e: WheelEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('[data-modal-wheel-lock="true"]')) {
         e.preventDefault();
         return;
       }
-      if (target?.closest('[data-wheel-scroll="true"]') && !e.ctrlKey && !e.metaKey) {
-        return;
-      }
+      const scrollArea = target?.closest<HTMLElement>('[data-wheel-scroll="true"]');
+      if (scrollArea && !e.ctrlKey && !e.metaKey &&
+          (!scrollArea.closest('[data-card]') || scrollArea.scrollHeight > scrollArea.clientHeight)) return;
       if (target?.closest('[data-wheel-switch="true"]') && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         return;
@@ -387,13 +450,28 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       e.preventDefault();
       cancelFocusAnimation();
       const rect = el.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      zoomAtPoint(sx, sy, e.deltaY);
+      if (locked) return;
+      sx = e.clientX - rect.left;
+      sy = e.clientY - rect.top;
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1;
+      if (!e.ctrlKey && !e.metaKey && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
+        dx -= (e.deltaX || e.deltaY) * unit;
+      } else {
+        const speed = e.ctrlKey && !e.deltaMode && Math.abs(e.deltaY) < 30 ? 5 : 1;
+        delta += Math.max(-240, Math.min(240, e.deltaY * unit * speed));
+      }
+      if (!frame) frame = requestAnimationFrame(() => {
+        if (dx) panBy(dx, 0);
+        if (delta) zoomAtPoint(sx, sy, delta);
+        frame = delta = dx = 0;
+      });
     };
     el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => el.removeEventListener('wheel', handleWheel);
-  }, [zoomAtPoint, cancelFocusAnimation]);
+    return () => {
+      cancelAnimationFrame(frame);
+      el.removeEventListener('wheel', handleWheel);
+    };
+  }, [zoomAtPoint, panBy, cancelFocusAnimation, isDraggingNode, isPanning, !!marqueeBox, resizingNodeId]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -418,6 +496,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
+      if (e.code === 'Space' && e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible')) return;
       const isMod = e.metaKey || e.ctrlKey;
       const lowerKey = e.key.toLowerCase();
       const modalOpen = Boolean(editingTextNodeId || editingImageNodeId || showShortcutsModal);
@@ -514,7 +593,14 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
           }
         } else if (e.key === '0') {
           e.preventDefault();
-          fitToView(containerSize.width, containerSize.height);
+          fitView();
+        } else if (e.key === '1') {
+          e.preventDefault();
+          cancelFocusAnimation();
+          setZoomStep(1, containerSize.width / 2, containerSize.height / 2);
+        } else if (e.key === '2') {
+          e.preventDefault();
+          fitView(true);
         } else if (e.key === 'Escape') {
           if (expandedGroupNodeId) {
             setExpandedGroupNodeId(null);
@@ -541,6 +627,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       }
     };
 
+    const resetSpace = () => setIsSpacePressed(false);
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         setIsSpacePressed(false);
@@ -548,9 +635,11 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     };
 
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', resetSpace);
     window.addEventListener('keyup', onKeyUp);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', resetSpace);
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [
@@ -574,7 +663,9 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     selectImageGroupIndex,
     selectVideoGroupIndex,
     handleQuickAddNode,
-    fitToView,
+    fitView,
+    setZoomStep,
+    cancelFocusAnimation,
     setSelectedEdgeId,
     setSelectedNodeIds,
     showToast,
@@ -583,7 +674,22 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
   // Canvas stage interaction:
   // - Middle Mouse / Space / Hand Mode: Pan viewport
   // - Select Mode Left Drag on empty stage: Rectangular Marquee Selection
+  const startGesture = usePointerGesture();
+  const startPan = useCallback((event: React.PointerEvent) => {
+    event.preventDefault();
+    cancelFocusAnimation();
+    setIsPanning(true);
+    let x = event.clientX;
+    let y = event.clientY;
+    startGesture(event.pointerId, next => {
+      panBy(next.clientX - x, next.clientY - y);
+      x = next.clientX;
+      y = next.clientY;
+    }, () => setIsPanning(false));
+  }, [cancelFocusAnimation, panBy, startGesture]);
+
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.isPrimary) return;
     const isMiddle = e.button === 1;
     const isLeft = e.button === 0;
     if (!isMiddle && !isLeft) return;
@@ -592,28 +698,14 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     setExpandedGroupNodeId(null);
 
     if (isMiddle || isSpacePressed || toolMode === 'pan') {
-      e.preventDefault();
-      cancelFocusAnimation();
-      setIsPanning(true);
-
-      const handleMove = (moveEvt: PointerEvent) => {
-        panBy(moveEvt.movementX, moveEvt.movementY);
-      };
-
-      const handleUp = () => {
-        setIsPanning(false);
-        window.removeEventListener('pointermove', handleMove);
-        window.removeEventListener('pointerup', handleUp);
-      };
-
-      window.addEventListener('pointermove', handleMove);
-      window.addEventListener('pointerup', handleUp);
+      startPan(e);
       return;
     }
 
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
 
+    cancelFocusAnimation();
     const startSx = e.clientX - rect.left;
     const startSy = e.clientY - rect.top;
     const startWorld = screenToWorld(startSx, startSy);
@@ -657,14 +749,16 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
             startWorld.x < n.x + n.width - 8 &&
             startWorld.y > n.y + 42 &&
             startWorld.y < n.y + n.height - 8;
-          return !startedInside;
+          return !startedInside && worldMinX <= n.x && worldMaxX >= n.x + n.width &&
+            worldMinY <= n.y && worldMaxY >= n.y + n.height;
         })
         .map((n) => n.id);
 
       const nextSelected = preserveExisting
         ? Array.from(new Set([...baseSelectedIds, ...hitIds]))
         : hitIds;
-      setSelectedNodeIds(nextSelected);
+      setSelectedNodeIds(prev => prev.length === nextSelected.length &&
+        prev.every((id, index) => id === nextSelected[index]) ? prev : nextSelected);
       setSelectedEdgeId(null);
     };
 
@@ -674,31 +768,17 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
         setSelectedNodeIds([]);
         setSelectedEdgeId(null);
       }
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
     };
 
-    window.addEventListener('pointermove', handleMove);
-    window.addEventListener('pointerup', handleUp);
+    startGesture(e.pointerId, handleMove, handleUp);
   };
 
   // Single & Multi-Node Selection + Smart Alignment Guides & Magnetic Spacing Move Handler
   const handleNodePointerDown = useCallback(
     (nodeId: string, e: React.PointerEvent) => {
+      if (!e.isPrimary) return;
       if (toolMode === 'pan' || isSpacePressed) {
-        e.preventDefault();
-        cancelFocusAnimation();
-        setIsPanning(true);
-        const handlePanMove = (moveEvt: PointerEvent) => {
-          panBy(moveEvt.movementX, moveEvt.movementY);
-        };
-        const handlePanUp = () => {
-          setIsPanning(false);
-          window.removeEventListener('pointermove', handlePanMove);
-          window.removeEventListener('pointerup', handlePanUp);
-        };
-        window.addEventListener('pointermove', handlePanMove);
-        window.addEventListener('pointerup', handlePanUp);
+        startPan(e);
         return;
       }
 
@@ -737,6 +817,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       for (const n of nodes) {
         if (excludedSet.has(n.id)) {
           initialPositions.set(n.id, { x: n.x, y: n.y });
+          if (hiddenNodeIds.has(n.id)) continue;
           boxMinX = Math.min(boxMinX, n.x);
           boxMinY = Math.min(boxMinY, n.y);
           boxMaxX = Math.max(boxMaxX, n.x + n.width);
@@ -752,21 +833,28 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       };
 
       // Peer nodes eligible for smart alignment & equal-spacing snapping
-      const peerNodes = nodes.filter(
-        (n) => !excludedSet.has(n.id) && !hiddenNodeIds.has(n.id)
+      const view = viewportRef.current;
+      const peerNodes = nodes.filter(n =>
+        !excludedSet.has(n.id) && !hiddenNodeIds.has(n.id) &&
+        (n.x + n.width) * view.k + view.x >= -48 && n.x * view.k + view.x <= window.innerWidth + 48 &&
+        (n.y + n.height) * view.k + view.y >= -48 && n.y * view.k + view.y <= window.innerHeight + 48
       );
 
+      const findTarget = createDropTargetFinder(nodes, excludedSet);
       const anchorInit = initialPositions.get(nodeId);
       const anchorNode = nodes.find((n) => n.id === nodeId);
       const startClientX = e.clientX;
       const startClientY = e.clientY;
       let moved = false;
 
-      setIsDraggingNode(true);
+      cancelFocusAnimation();
+      let lastDx = 0;
+      let lastDy = 0;
 
       const handleMove = (moveEvt: PointerEvent) => {
-        if (!moved && Math.hypot(moveEvt.clientX - startClientX, moveEvt.clientY - startClientY) > 2) {
+        if (!moved && Math.hypot(moveEvt.clientX - startClientX, moveEvt.clientY - startClientY) > 3) {
           moved = true;
+          setIsDraggingNode(true);
         }
         if (!moved || !anchorInit) return;
 
@@ -797,13 +885,15 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
           if (guideResult.snappedX) {
             appliedDx = rawDx + guideResult.dx;
           } else if (snapToGrid) {
-            appliedDx = snapToGridValue(anchorInit.x + rawDx, true) - anchorInit.x;
+            const gridDx = snapToGridValue(anchorInit.x + rawDx, true) - anchorInit.x;
+            if (Math.abs(gridDx - rawDx) * k <= 6) appliedDx = gridDx;
           }
 
           if (guideResult.snappedY) {
             appliedDy = rawDy + guideResult.dy;
           } else if (snapToGrid) {
-            appliedDy = snapToGridValue(anchorInit.y + rawDy, true) - anchorInit.y;
+            const gridDy = snapToGridValue(anchorInit.y + rawDy, true) - anchorInit.y;
+            if (Math.abs(gridDy - rawDy) * k <= 6) appliedDy = gridDy;
           }
 
           setActiveSmartGuides({
@@ -812,6 +902,9 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
           });
         }
 
+        if (appliedDx === lastDx && appliedDy === lastDy) return;
+        lastDx = appliedDx;
+        lastDy = appliedDy;
         const updates: Record<string, { x: number; y: number }> = {};
         initialPositions.forEach((pos, id) => {
           updates[id] = { x: pos.x + appliedDx, y: pos.y + appliedDy };
@@ -819,10 +912,10 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
         setNodesPositions(updates, { recordHistory: false });
 
         if (anchorNode) {
-          const hoveredContainer = findDropTargetContainer(nodes, anchorNode, excludedSet, {
-            x: anchorInit.x + appliedDx + anchorNode.width / 2,
-            y: anchorInit.y + appliedDy + anchorNode.height / 2,
-          });
+          const hoveredContainer = findTarget(
+            anchorInit.x + appliedDx + anchorNode.width / 2,
+            anchorInit.y + appliedDy + anchorNode.height / 2
+          );
           setDropTargetContainerId(hoveredContainer?.id ?? null);
         }
       };
@@ -831,7 +924,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
         setIsDraggingNode(false);
         setDropTargetContainerId(null);
         setActiveSmartGuides({ lines: [], spacings: [] });
-        if (moved) {
+        if (moved && (lastDx || lastDy)) {
           const membership = reconcileContainerMembership(dragIds, { recordHistory: false });
           const hasAttached = membership.attachedTitles.length > 0;
           const hasDetached = membership.detachedCount > 0;
@@ -856,19 +949,16 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
           } else if (hasAttached && hasDetached) {
             showToast('已更新节点所属分组');
           }
-        } else {
+        } else if (!moved) {
           if (isMultiModifier && wasSelected) {
             setSelectedNodeIds((prev) => prev.filter((id) => id !== nodeId));
           } else if (!isMultiModifier && dragIds.length > 1) {
             setSelectedNodeIds([nodeId]);
           }
         }
-        window.removeEventListener('pointermove', handleMove);
-        window.removeEventListener('pointerup', handleUp);
       };
 
-      window.addEventListener('pointermove', handleMove);
-      window.addEventListener('pointerup', handleUp);
+      startGesture(e.pointerId, handleMove, handleUp);
     },
     [
       toolMode,
@@ -877,7 +967,9 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       hiddenNodeIds,
       selectedNodeIds,
       snapToGrid,
-      panBy,
+      startPan,
+      startGesture,
+      cancelFocusAnimation,
       captureSnapshot,
       commitSnapshot,
       reconcileContainerMembership,
@@ -890,7 +982,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
   const handleContainerResizePointerDown = useCallback(
     (nodeId: string, direction: ResizeDirection, e: React.PointerEvent) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || !e.isPrimary) return;
       const target = nodes.find((n) => n.id === nodeId);
       if (!target) return;
       if (target.type === 'container' && target.data.collapsed) return;
@@ -979,14 +1071,11 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
             target.type === 'annotation' ? '调整注释大小' : '调整分组大小'
           );
         }
-        window.removeEventListener('pointermove', handleMove);
-        window.removeEventListener('pointerup', handleUp);
       };
 
-      window.addEventListener('pointermove', handleMove);
-      window.addEventListener('pointerup', handleUp);
+      startGesture(e.pointerId, handleMove, handleUp);
     },
-    [nodes, captureSnapshot, commitSnapshot, setNodeBounds, setSelectedEdgeId]
+    [nodes, captureSnapshot, commitSnapshot, setNodeBounds, setSelectedEdgeId, startGesture]
   );
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1588,6 +1677,67 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     ? nodes.find((n) => n.id === editingImageNodeId) ?? null
     : null;
 
+  const nodeActions = useNodeActions({
+    onNodePointerDown: handleNodePointerDown,
+    onStartContainerResize: handleContainerResizePointerDown,
+    onStartConnection: handleStartConnection,
+    onQuickDragMenu: handleQuickDragMenu,
+    onQuickInputMenu: handleQuickInputMenu,
+    onUpdateNode: updateNode,
+    onSelectImageGroupIndex: selectImageGroupIndex,
+    onSelectVideoGroupIndex: selectVideoGroupIndex,
+    onToggleImageGroupExpand: (id, expanded) => {
+      if (expanded) {
+        setSelectedNodeId(id);
+        setSelectedEdgeId(null);
+        setExpandedGroupNodeId(id);
+      } else {
+        setExpandedGroupNodeId((prev) => (prev === id ? null : prev));
+      }
+    },
+    onSplitImageGroupItem: (id, itemIdx) => {
+      const createdId = splitImageGroupItem(id, itemIdx);
+      if (createdId) {
+        showToast(`已将第 ${itemIdx + 1} 张拆出为独立图片节点`);
+      }
+    },
+    onUnpackImageGroup: (id) => {
+      const createdIds = unpackImageGroup(id);
+      setExpandedGroupNodeId(null);
+      if (createdIds.length > 0) {
+        showToast(`已拆分为 ${createdIds.length} 个独立图片节点`);
+      }
+    },
+    onSplitVideoGroupItem: (id, itemIdx) => {
+      const createdId = splitVideoGroupItem(id, itemIdx);
+      if (createdId) {
+        showToast(`已将第 ${itemIdx + 1} 个视频拆出为独立节点`);
+      }
+    },
+    onUnpackVideoGroup: (id) => {
+      const createdIds = unpackVideoGroup(id);
+      setExpandedGroupNodeId(null);
+      if (createdIds.length > 0) {
+        showToast(`已拆分为 ${createdIds.length} 个独立视频节点`);
+      }
+    },
+    onInlineEditStart: () => {
+      inlineEditBeforeSnapshotRef.current = captureSnapshot();
+    },
+    onInlineEditCommit: (didChange, label) => {
+      if (didChange && inlineEditBeforeSnapshotRef.current) {
+        commitSnapshot(inlineEditBeforeSnapshotRef.current, label);
+      }
+      inlineEditBeforeSnapshotRef.current = null;
+    },
+    onToggleVideoPlay: toggleVideoPlay,
+    onOpenTextEditor: (id) => {
+      textEditBeforeSnapshotRef.current = captureSnapshot();
+      setEditingTextNodeId(id);
+    },
+    onFocusNode: focusNode,
+  });
+  const selection = useMemo(() => new Set(selectedNodeIds), [selectedNodeIds]);
   const visibleSortedNodes = useMemo(() => {
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
     const getDepth = (id: string): number => {
@@ -1601,24 +1751,29 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       }
       return depth;
     };
-    return nodes
-      .filter((n) => !hiddenNodeIds.has(n.id))
-      .sort((a, b) => {
-        const aScore = (a.type === 'container' ? 0 : 1000) + getDepth(a.id);
-        const bScore = (b.type === 'container' ? 0 : 1000) + getDepth(b.id);
-        return aScore - bScore;
-      });
+    const visible = nodes.filter(n => !hiddenNodeIds.has(n.id));
+    if (!visible.some(n => n.parentId)) return visible;
+    const depths = new Map(visible.map(n => [n.id, getDepth(n.id)]));
+    return visible.sort((a, b) => depths.get(a.id)! - depths.get(b.id)!);
   }, [nodes, hiddenNodeIds]);
 
-  const visibleContainerNodes = useMemo(
-    () => visibleSortedNodes.filter((n) => n.type === 'container'),
-    [visibleSortedNodes]
-  );
-
-  const visibleRegularNodes = useMemo(
-    () => visibleSortedNodes.filter((n) => n.type !== 'container'),
-    [visibleSortedNodes]
-  );
+  // Overscan keeps ports, captions and stacked thumbnails mounted near the viewport.
+  const { visibleContainerNodes, visibleRegularNodes } = useMemo(() => {
+    const visibleContainerNodes: typeof nodes = [];
+    const visibleRegularNodes: typeof nodes = [];
+    const pad = Math.min(192, 480 * viewport.k);
+    for (const node of visibleSortedNodes) {
+      const wing = getNodeHorizontalWingOffset(node);
+      if (node !== selectedNode && !playingVideoIds.has(node.id) && (
+        (node.x + node.width + wing) * viewport.k + viewport.x < -pad ||
+        (node.x - wing) * viewport.k + viewport.x > containerSize.width + pad ||
+        (node.y + node.height) * viewport.k + viewport.y < -pad ||
+        node.y * viewport.k + viewport.y > containerSize.height + pad
+      )) continue;
+      (node.type === 'container' ? visibleContainerNodes : visibleRegularNodes).push(node);
+    }
+    return { visibleContainerNodes, visibleRegularNodes };
+  }, [visibleSortedNodes, selectedNode, playingVideoIds, viewport, containerSize]);
 
   const containerSummaries = useMemo(() => {
     const map = new Map<string, ContainerChildSummary>();
@@ -1699,6 +1854,21 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
     (selectedNode.type === 'image' || selectedNode.type === 'video') &&
     resolveNodeMediaSource(selectedNode) === 'uploaded';
 
+  const overview = viewport.k < 0.3 && nodes.length > 100;
+  const showNodeControls = !marqueeBox && selectedNode &&
+    (!overview || selectedNode.type === 'container') &&
+    selectedNode.x * viewport.k + viewport.x < containerSize.width &&
+    selectedNode.y * viewport.k + viewport.y < containerSize.height &&
+    (selectedNode.x + selectedNode.width) * viewport.k + viewport.x > 0 &&
+    (selectedNode.y + selectedNode.height) * viewport.k + viewport.y > 0;
+  const planeStyle = {
+    transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`,
+    transformOrigin: '0 0',
+    '--port-scale': 1 / Math.max(0.28, viewport.k),
+    '--overview-line': Math.min(40, 1.5 / viewport.k) + 'px',
+    '--resize-scale': Math.max(0.85, Math.min(1.2, 1 / Math.sqrt(viewport.k))),
+  };
+
   const disableSelectionClass =
     isPanning || isDraggingNode || resizingNodeId || dragConnection || marqueeBox
       ? 'select-none'
@@ -1714,6 +1884,8 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
   return (
     <div
       ref={containerRef}
+      data-navigating={isPanning || isDraggingNode || !!marqueeBox}
+      data-hand={isPanning ? 'active' : isSpacePressed || toolMode === 'pan' ? 'ready' : undefined}
       onPointerDown={handleStagePointerDown}
       onDoubleClick={handleStageDoubleClick}
       onDragEnter={handleStageDragEnter}
@@ -1727,36 +1899,22 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
       {/* Plane 1: World-Coordinate Group / Container Nodes Layer (Below Edges) */}
       <div
-        style={{
-          transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`,
-          transformOrigin: '0 0',
-        }}
+        style={planeStyle}
         className="absolute inset-0 z-[1] pointer-events-none"
       >
         <div className="pointer-events-auto">
           {visibleContainerNodes.map((node) => (
-            <CanvasNodeComponent
+            <NodeCard
               key={node.id}
               node={node}
-              isSelected={selectedNodeIds.includes(node.id)}
-              isMultiSelected={selectedNodeIds.length > 1 && selectedNodeIds.includes(node.id)}
+              isSelected={selection.has(node.id)}
+              isMultiSelected={selectedNodeIds.length > 1 && selection.has(node.id)}
               isResizing={resizingNodeId === node.id}
               isDropTarget={dropTargetContainerId === node.id}
               isConnectionTarget={false}
-              viewportScale={viewport.k}
               childSummary={containerSummaries.get(node.id)}
-              tagCatalog={tagCatalog}
-              onNodePointerDown={handleNodePointerDown}
-              onStartContainerResize={handleContainerResizePointerDown}
-              onStartConnection={handleStartConnection}
-              onQuickDragMenu={handleQuickDragMenu}
-              onUpdateNode={updateNode}
+              {...nodeActions}
               onToggleCollapse={toggleGroupCollapse}
-              onOpenTextEditor={(id) => {
-                textEditBeforeSnapshotRef.current = captureSnapshot();
-                setEditingTextNodeId(id);
-              }}
-              onFocusNode={focusNode}
             />
           ))}
         </div>
@@ -1781,10 +1939,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
       {/* Plane 3: World-Coordinate Regular Nodes Layer (Image / Video / Text / Annotation) */}
       <div
-        style={{
-          transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`,
-          transformOrigin: '0 0',
-        }}
+        style={planeStyle}
         className="absolute inset-0 z-[10] pointer-events-none"
       >
         {/* Multi-Selection Unified Architectural Bounding Frame */}
@@ -1806,12 +1961,20 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
         )}
 
         <div className="pointer-events-auto">
-          {visibleRegularNodes.map((node) => (
-            <CanvasNodeComponent
+          {visibleRegularNodes.map(node => overview && !playingVideoIds.has(node.id) ? (
+            <OverviewNode
               key={node.id}
               node={node}
-              isSelected={selectedNodeIds.includes(node.id)}
-              isMultiSelected={selectedNodeIds.length > 1 && selectedNodeIds.includes(node.id)}
+              selected={selection.has(node.id)}
+              onDrag={nodeActions.onNodePointerDown}
+              onFocus={nodeActions.onFocusNode}
+            />
+          ) : (
+            <NodeCard
+              key={node.id}
+              node={node}
+              isSelected={selection.has(node.id)}
+              isMultiSelected={selectedNodeIds.length > 1 && selection.has(node.id)}
               isResizing={resizingNodeId === node.id}
               isDropTarget={false}
               isConnectionTarget={
@@ -1824,66 +1987,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
               }
               isVideoPlaying={playingVideoIds.has(node.id)}
               isGroupExpanded={expandedGroupNodeId === node.id}
-              viewportScale={viewport.k}
-              tagCatalog={tagCatalog}
-              onNodePointerDown={handleNodePointerDown}
-              onStartContainerResize={handleContainerResizePointerDown}
-              onStartConnection={handleStartConnection}
-              onQuickDragMenu={handleQuickDragMenu}
-              onQuickInputMenu={handleQuickInputMenu}
-              onUpdateNode={updateNode}
-              onSelectImageGroupIndex={selectImageGroupIndex}
-              onSelectVideoGroupIndex={selectVideoGroupIndex}
-              onToggleImageGroupExpand={(id, expanded) => {
-                if (expanded) {
-                  setSelectedNodeId(id);
-                  setSelectedEdgeId(null);
-                  setExpandedGroupNodeId(id);
-                } else {
-                  setExpandedGroupNodeId((prev) => (prev === id ? null : prev));
-                }
-              }}
-              onSplitImageGroupItem={(id, itemIdx) => {
-                const createdId = splitImageGroupItem(id, itemIdx);
-                if (createdId) {
-                  showToast(`已将第 ${itemIdx + 1} 张拆出为独立图片节点`);
-                }
-              }}
-              onUnpackImageGroup={(id) => {
-                const createdIds = unpackImageGroup(id);
-                setExpandedGroupNodeId(null);
-                if (createdIds.length > 0) {
-                  showToast(`已拆分为 ${createdIds.length} 个独立图片节点`);
-                }
-              }}
-              onSplitVideoGroupItem={(id, itemIdx) => {
-                const createdId = splitVideoGroupItem(id, itemIdx);
-                if (createdId) {
-                  showToast(`已将第 ${itemIdx + 1} 个视频拆出为独立节点`);
-                }
-              }}
-              onUnpackVideoGroup={(id) => {
-                const createdIds = unpackVideoGroup(id);
-                setExpandedGroupNodeId(null);
-                if (createdIds.length > 0) {
-                  showToast(`已拆分为 ${createdIds.length} 个独立视频节点`);
-                }
-              }}
-              onInlineEditStart={() => {
-                inlineEditBeforeSnapshotRef.current = captureSnapshot();
-              }}
-              onInlineEditCommit={(didChange, label) => {
-                if (didChange && inlineEditBeforeSnapshotRef.current) {
-                  commitSnapshot(inlineEditBeforeSnapshotRef.current, label);
-                }
-                inlineEditBeforeSnapshotRef.current = null;
-              }}
-              onToggleVideoPlay={toggleVideoPlay}
-              onOpenTextEditor={(id) => {
-                textEditBeforeSnapshotRef.current = captureSnapshot();
-                setEditingTextNodeId(id);
-              }}
-              onFocusNode={focusNode}
+              {...nodeActions}
             />
           ))}
         </div>
@@ -1905,14 +2009,29 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
             width: marqueeBox.width,
             height: marqueeBox.height,
           }}
-          className="absolute z-20 pointer-events-none border border-[#5E8BFF]/90 bg-[#5E8BFF]/[0.08] rounded-[4px]"
-        />
+          className="absolute z-20 pointer-events-none border border-[#83AAFF] bg-[#5E8BFF]/[0.12] rounded-[3px]"
+        >
+          <span className="absolute top-full mt-2 left-0 bg-[#416bd8] rounded-md px-2 py-1 text-xs whitespace-nowrap text-white tabular-nums">
+            已选 {selectedNodeIds.length}
+          </span>
+        </div>
       )}
 
-      {/* Centered Double-Click Prompt when Canvas is Empty */}
+      <input hidden multiple ref={uploadInput} type="file" accept="image/*,video/*"
+        onChange={event => {
+          const center = screenToWorld(containerSize.width / 2, containerSize.height / 2);
+          Array.from(event.currentTarget.files ?? []).forEach((file, i) =>
+            handleUploadAssetAt(file, center.x + i * 48, center.y + i * 36)
+          );
+          event.currentTarget.value = '';
+        }}
+      />
+      <CreationDock mode={isSpacePressed ? 'pan' : toolMode} onMode={setToolMode}
+        onAdd={handleQuickAddNode} onUpload={openUpload}
+        canUndo={canUndo} canRedo={canRedo} undo={undo} redo={redo} />
       <AnimatePresence>
         {nodes.length === 0 && !isFileDragOver && (
-          <EmptyCanvasPrompt key="empty-canvas-prompt" />
+          <EmptyCanvasPrompt onAdd={handleQuickAddNode} onUpload={openUpload} key="empty-canvas-prompt" />
         )}
       </AnimatePresence>
 
@@ -1938,7 +2057,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
       {/* Top-Center Floating Bulk Action Bar (when 2+ nodes selected) */}
       <AnimatePresence>
-        {selectedNodeIds.length > 1 && !editingTextNodeId && !editingImageNodeId && (
+        {!marqueeBox && selectedNodeIds.length > 1 && !editingTextNodeId && !editingImageNodeId && (
           <motion.div
             key="bulk-action-bar"
             data-no-drag="true"
@@ -1947,7 +2066,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
             exit={{ opacity: 0, y: -8, scale: 0.97 }}
             transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed top-4 left-1/2 -translate-x-1/2 z-30 h-10 flex items-center gap-0.5 p-1 rounded-[12px] obsidian-chrome border-[#5E8BFF]/35 select-none"
+            className="selection-actions fixed top-4 left-1/2 -translate-x-1/2 z-30 h-10 flex items-center gap-0.5 p-1 rounded-[12px] obsidian-chrome border-[#5E8BFF]/35 select-none"
           >
             <span className="px-2.5 text-xs font-medium text-zinc-100 font-mono-tabular whitespace-nowrap">
               已选 {selectedNodeIds.length} 个节点
@@ -1955,6 +2074,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
             <span className="w-px h-4 bg-white/[0.08] mx-0.5" aria-hidden="true" />
             <button
               type="button"
+              disabled={alignableNodeCount < 2}
               data-tooltip="将所选节点编组为容器"
               data-tooltip-side="bottom"
               onClick={() => {
@@ -2013,7 +2133,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
       {/* Multi-Selection Alignment Toolbar */}
       <AnimatePresence>
-        {selectedNodeIds.length > 1 && !editingTextNodeId && !editingImageNodeId && (
+        {!marqueeBox && selectedNodeIds.length > 1 && !editingTextNodeId && !editingImageNodeId && (
           <AlignmentToolbar
             key="alignment-toolbar"
             disabled={alignableNodeCount < 2}
@@ -2026,20 +2146,19 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       </AnimatePresence>
 
       {/* Top-Level Floating Action Bar Above Single Selected Node */}
-      {selectedNode &&
+      {showNodeControls && selectedNode &&
         expandedGroupNodeId !== selectedNode.id &&
         !editingTextNodeId &&
         !editingImageNodeId && (
           <NodeFloatingToolbar
+            containerSize={containerSize}
             node={selectedNode}
             viewport={viewport}
-            tagCatalog={tagCatalog}
             isVideoPlaying={playingVideoIds.has(selectedNode.id)}
             isVideoDownloading={downloadingVideoIds.has(selectedNode.id)}
             onToggleVideoPlay={toggleVideoPlay}
             onDownloadVideo={handleDownloadVideo}
             onUpdateNode={updateNode}
-            onToggleNodeTag={toggleNodeTag}
             onDeleteNode={deleteNode}
             onDuplicateNode={duplicateNode}
             onToggleCollapse={toggleGroupCollapse}
@@ -2062,7 +2181,7 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
 
       {/* Floating Prompt Composer Below Single AI-Generative (or Empty) Selected Node */}
       <AnimatePresence>
-        {selectedNode &&
+        {showNodeControls && selectedNode &&
           expandedGroupNodeId !== selectedNode.id &&
           selectedNode.type !== 'container' &&
           selectedNode.type !== 'annotation' &&
@@ -2110,35 +2229,6 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
         )}
       </AnimatePresence>
 
-      {/* Empty Filter Recovery Notice */}
-      <AnimatePresence>
-        {activeTagFilters.length > 0 && visibleSortedNodes.length === 0 && (
-          <motion.div
-            key="empty-filter-notice"
-            data-no-drag="true"
-            initial={{ opacity: 0, y: 6, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.98 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            onPointerDown={(e) => e.stopPropagation()}
-            className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex items-center gap-3 px-4 py-2.5 rounded-[12px] obsidian-popover select-none"
-          >
-            <Tag className="w-4 h-4 text-zinc-400 shrink-0" />
-            <span className="text-xs text-zinc-300 whitespace-nowrap">
-              当前标签筛选下暂无匹配节点
-            </span>
-            <button
-              type="button"
-              onClick={clearTagFilters}
-              className="h-7 px-3 rounded-[7px] bg-[#5E8BFF]/18 hover:bg-[#5E8BFF]/28 border border-[#5E8BFF]/35 text-xs font-medium text-[#9DBBFF] transition-colors cursor-pointer whitespace-nowrap"
-            >
-              清除筛选
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Collapsible Corner MiniMap for Quick Spatial Navigation */}
       <AnimatePresence>
         {showMiniMap && (
           <CanvasMiniMap
@@ -2149,7 +2239,10 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
             hiddenNodeIds={hiddenNodeIds}
             selectedNodeIds={selectedNodeIds}
             containerSize={containerSize}
-            onNavigateViewport={setViewportPosition}
+            onNavigateViewport={(x, y) => {
+              cancelFocusAnimation();
+              setViewportPosition(x, y);
+            }}
           />
         )}
       </AnimatePresence>
@@ -2157,63 +2250,17 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
       {/* Floating Workspace Toolbar */}
       <CanvasToolbar
         viewport={viewport}
-        nodes={nodes}
         snapToGrid={snapToGrid}
-        toolMode={toolMode}
-        isSpacePressed={isSpacePressed}
+        hasSelection={selectedNodeIds.length > 0}
         showMiniMap={showMiniMap}
-        tagCatalog={tagCatalog}
-        activeTagFilters={activeTagFilters}
-        tagFilterMode={tagFilterMode}
-        selectedNodeCount={selectedNodeIds.length}
         onToggleSnapToGrid={toggleSnapToGrid}
         onToggleMiniMap={() => setShowMiniMap((v) => !v)}
-        onZoomStep={(k) => setZoomStep(k, containerSize.width / 2, containerSize.height / 2)}
-        onFitView={() => fitToView(containerSize.width, containerSize.height)}
-        onExportJson={() => {
-          exportJson();
-          showToast('已导出画布 JSON 文件');
+        onZoomStep={k => {
+          cancelFocusAnimation();
+          setZoomStep(k, containerSize.width / 2, containerSize.height / 2);
         }}
-        onImportJson={(txt) => {
-          const ok = importJson(txt);
-          showToast(ok ? '已成功导入画布配置' : 'JSON 格式无效，导入失败');
-        }}
-        onResetCanvas={() => {
-          resetToDefault(containerSize.width, containerSize.height);
-          showToast('已清空为空白画布');
-        }}
-        onToggleTagFilter={toggleTagFilter}
-        onClearTagFilters={clearTagFilters}
-        onChangeTagFilterMode={setTagFilterMode}
-        onCreateTag={(name, color, applyToSelected) => {
-          const created = createOrUpdateTag(name, color);
-          if (!created) return;
-          if (applyToSelected && selectedNodeIds.length > 0) {
-            const updatedCount = assignTagToNodes(selectedNodeIds, created.name, created.color);
-            showToast(
-              updatedCount > 0
-                ? `已创建标签「${created.name}」并应用至 ${updatedCount} 个节点`
-                : `已创建标签「${created.name}」`
-            );
-          } else {
-            showToast(`已创建标签「${created.name}」`);
-          }
-        }}
-        onUpdateTagColor={updateTagColor}
-        onDeleteTag={(tagName) => {
-          deleteTagFromCatalog(tagName);
-          showToast(`已删除标签「${tagName}」`);
-        }}
-        onAssignTagToSelected={(tagName) => {
-          if (selectedNodeIds.length === 0) return;
-          const updatedCount = assignTagToNodes(selectedNodeIds, tagName);
-          if (updatedCount > 0) {
-            showToast(`已为 ${updatedCount} 个节点添加标签「${tagName}」`);
-          } else {
-            showToast(`所选节点均已包含标签「${tagName}」`);
-          }
-        }}
-        onChangeToolMode={setToolMode}
+        onFitView={() => fitView()}
+        onFitSelection={() => fitView(true)}
         onOpenShortcuts={() => setShowShortcutsModal(true)}
       />
 
@@ -2303,6 +2350,7 @@ export default function App() {
   );
 
   const handleCreateCanvas = useCallback(() => {
+    setIsSidebarOpen(false);
     const nextMeta = createEmptyCanvasMeta();
     setRegistry((prev) => ({
       ...prev,
@@ -2312,6 +2360,7 @@ export default function App() {
   }, []);
 
   const handleSelectCanvas = useCallback((canvasId: string) => {
+    setIsSidebarOpen(false);
     setRegistry((prev) => {
       if (prev.activeCanvasId === canvasId) return prev;
       if (!prev.canvases.some((canvas) => canvas.id === canvasId)) return prev;
@@ -2353,8 +2402,15 @@ export default function App() {
     });
   }, []);
 
+  // Delete after the outgoing workspace has flushed its pending save.
+  const deletedCanvases = useRef(new Set<string>());
+  useEffect(() => {
+    for (const id of deletedCanvases.current) deleteCanvasSnapshotRaw(id);
+    deletedCanvases.current.clear();
+  }, [registry.canvases]);
+
   const handleDeleteCanvas = useCallback((canvasId: string) => {
-    deleteCanvasSnapshotRaw(canvasId);
+    deletedCanvases.current.add(canvasId);
     setRegistry((prev) => {
       const idx = prev.canvases.findIndex((canvas) => canvas.id === canvasId);
       if (idx === -1) return prev;

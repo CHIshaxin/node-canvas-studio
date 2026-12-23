@@ -50,7 +50,7 @@ export function computeSmartGuides(
   peerNodes: CanvasNode[],
   viewportScale: number
 ): SmartGuidesResult {
-  const threshold = SCREEN_SNAP_THRESHOLD_PX / Math.max(0.25, viewportScale);
+  const threshold = SCREEN_SNAP_THRESHOLD_PX / Math.max(0.1, viewportScale);
 
   const dragLeft = dragRect.left;
   const dragCenterX = dragRect.left + dragRect.width / 2;
@@ -104,7 +104,7 @@ export function computeSmartGuides(
   let snappedY = bestDeltaY !== null;
 
   // 3. Equal-Gap Spacing Detection (Horizontal & Vertical)
-  const spacingThreshold = SPACING_EPSILON_PX / Math.max(0.25, viewportScale);
+  const spacingThreshold = SPACING_EPSILON_PX / Math.max(0.1, viewportScale);
   const spacings: SpacingGuide[] = [];
 
   // Horizontal equal-spacing detection among vertically overlapping peers
@@ -382,7 +382,7 @@ export function computeSmartGuides(
   const vLineMap = new Map<number, { min: number; max: number; anchors: { x: number; y: number }[] }>();
   const hLineMap = new Map<number, { min: number; max: number; anchors: { x: number; y: number }[] }>();
 
-  const matchEps = 0.75;
+  const matchEps = 0.5 / Math.max(1, viewportScale);
 
   for (const peer of peerNodes) {
     const peerXs = [peer.x, peer.x + peer.width / 2, peer.x + peer.width];

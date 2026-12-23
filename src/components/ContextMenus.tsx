@@ -44,22 +44,37 @@ export const ContextMenus: React.FC<ContextMenusProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const panel = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = React.useState(0);
+
+  React.useLayoutEffect(() => {
+    if (!panel.current) return;
+    setHeight(panel.current.offsetHeight);
+    panel.current.focus({ preventScroll: true });
+  }, [menu, viewportSize.height]);
+
+  const navigate = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const items = Array.from(event.currentTarget.querySelectorAll('button:not(:disabled)')) as HTMLButtonElement[];
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const shortcut = items.find(item => item.querySelector('kbd')?.textContent === event.key.toUpperCase());
+    event.stopPropagation();
+    if (shortcut) shortcut.click();
+    else if (event.key === 'Escape') onClose();
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const next = event.key === 'ArrowDown' ? index + 1 : index <= 0 ? items.length - 1 : index - 1;
+      items[next % items.length]?.focus();
+    } else return;
+    event.preventDefault();
+  };
+
   if (!menu) return null;
 
   const canDragCreateImage = !sourceNodeType || canNodesConnect(sourceNodeType, 'image');
   const canDragInVideo = !targetNodeType || canNodesConnect('video', targetNodeType);
   const isDragIn = menu.kind === 'drag-in';
-  const menuWidth = 252;
-  const menuHeight =
-    menu.kind === 'add-node'
-      ? 426
-      : isDragIn
-      ? canDragInVideo
-        ? 304
-        : 256
-      : canDragCreateImage
-      ? 244
-      : 196;
+  const menuWidth = Math.min(252, viewportSize.width - 24);
+  const menuHeight = height || 320;
   const left = Math.max(12, Math.min(viewportSize.width - menuWidth - 12, menu.screenX));
   const top = Math.max(12, Math.min(viewportSize.height - menuHeight - 12, menu.screenY));
 
@@ -93,14 +108,19 @@ export const ContextMenus: React.FC<ContextMenusProps> = ({
 
   return (
     <motion.div
+      ref={panel}
+      tabIndex={-1}
+      onKeyDown={navigate}
+      onDoubleClick={e => e.stopPropagation()}
+      data-wheel-scroll="true"
       data-no-drag="true"
       onPointerDown={(e) => e.stopPropagation()}
       initial={{ opacity: 0, scale: 0.96, y: 4 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.96, y: 4 }}
-      transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-      style={{ left, top, width: menuWidth }}
-      className="fixed z-50 rounded-[14px] obsidian-popover p-1.5 text-zinc-100 select-none"
+      transition={{ duration: 0.17, ease: [0.16, 1, 0.3, 1] }}
+      style={{ left, top, width: menuWidth, maxHeight: viewportSize.height - 24, transformOrigin: `${menu.screenX - left}px ${menu.screenY - top}px` }}
+      className="studio-menu outline-none overflow-y-auto fixed z-50 rounded-[16px] obsidian-popover p-1.5 text-zinc-100 select-none"
     >
       <input
         ref={fileInputRef}
