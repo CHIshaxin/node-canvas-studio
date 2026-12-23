@@ -1,0 +1,310 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --canvas-bg: #08080a;
+  --surface-chrome: rgba(17, 17, 21, 0.88);
+  --surface-node: #151519;
+  --surface-elevated: #1c1c22;
+  --surface-well: rgba(6, 6, 9, 0.56);
+  --border-hairline: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --accent-primary: #5e8bff;
+  --accent-spacing: #f59e0b;
+  --accent-danger: #f43f5e;
+  --text-primary: #f4f4f6;
+  --text-muted: #9e9ea9;
+  --text-heading: 1rem;
+  --text-body: 0.875rem;
+  --text-ui: 0.8125rem;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--canvas-bg);
+    color: var(--text-primary);
+    font-family: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    letter-spacing: -0.008em;
+  }
+}
+
+.font-mono-tabular {
+  font-family: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Obsidian Precision architectural chrome surface with top specular highlight */
+.obsidian-chrome {
+  background: var(--surface-chrome);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.095),
+    0 20px 48px -12px rgba(0, 0, 0, 0.78),
+    0 2px 10px rgba(0, 0, 0, 0.48);
+}
+
+.obsidian-popover {
+  background: rgba(20, 20, 26, 0.96);
+  backdrop-filter: blur(24px) saturate(145%);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.125);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.095),
+    0 24px 56px -12px rgba(0, 0, 0, 0.88),
+    0 4px 14px rgba(0, 0, 0, 0.52);
+}
+
+.obsidian-tooltip {
+  background: rgba(20, 20, 25, 0.96);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.125);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 12px 30px -6px rgba(0, 0, 0, 0.8),
+    0 2px 6px rgba(0, 0, 0, 0.48);
+}
+
+.obsidian-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+  font-family: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-ui);
+  font-weight: 500;
+  line-height: 1;
+  color: #e4e4e7;
+}
+
+/* Rich text editor styling */
+.rich-editor-content h1 {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  margin: 0.75rem 0;
+  color: #fafafa;
+}
+.rich-editor-content h2 {
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  margin: 0.65rem 0;
+  color: #f4f4f5;
+}
+.rich-editor-content h3 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 0.5rem 0;
+  color: #e4e4e7;
+}
+.rich-editor-content p {
+  margin: 0.45rem 0;
+  line-height: 1.75;
+}
+.rich-editor-content ul {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin: 0.5rem 0;
+}
+.rich-editor-content ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin: 0.5rem 0;
+}
+.rich-editor-content hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  margin: 1.5rem 0;
+}
+.rich-editor-content:empty::before {
+  content: attr(data-placeholder);
+  color: #52525b;
+  pointer-events: none;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+@keyframes skeleton-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.animate-skeleton-sweep {
+  animation: skeleton-sweep 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes edge-energy-flow {
+  0% {
+    stroke-dashoffset: 44;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-edge-flow {
+  animation: edge-energy-flow 0.9s linear infinite;
+}
+
+@keyframes edge-selected-flow {
+  0% {
+    stroke-dashoffset: 56;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-edge-selected-flow {
+  animation: edge-selected-flow 1.35s linear infinite;
+}
+
+@keyframes cursor-double-tap {
+  0%,
+  14% {
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.78)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.92));
+  }
+  20% {
+    transform: translate3d(-0.75px, -0.75px, 0) scale(0.88);
+    filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.85)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.95));
+  }
+  27% {
+    transform: translate3d(0, 0, 0) scale(1.01);
+    filter: drop-shadow(0 7px 14px rgba(0, 0, 0, 0.76)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
+  }
+  33% {
+    transform: translate3d(-1px, -1px, 0) scale(0.85);
+    filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.9)) drop-shadow(0 0 1px rgba(0, 0, 0, 0.96));
+  }
+  44%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.78)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.92));
+  }
+}
+
+@keyframes click-ripple-1 {
+  0%,
+  18% {
+    transform: translate(-50%, -50%) scale(0.22);
+    opacity: 0;
+  }
+  21% {
+    transform: translate(-50%, -50%) scale(0.32);
+    opacity: 0.65;
+  }
+  48%,
+  100% {
+    transform: translate(-50%, -50%) scale(1.38);
+    opacity: 0;
+  }
+}
+
+@keyframes click-ripple-2 {
+  0%,
+  31% {
+    transform: translate(-50%, -50%) scale(0.22);
+    opacity: 0;
+  }
+  34% {
+    transform: translate(-50%, -50%) scale(0.34);
+    opacity: 0.88;
+  }
+  68%,
+  100% {
+    transform: translate(-50%, -50%) scale(1.68);
+    opacity: 0;
+  }
+}
+
+@keyframes click-core-flash {
+  0%,
+  17% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0;
+  }
+  20% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.85;
+  }
+  27%,
+  30% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0;
+  }
+  33% {
+    transform: translate(-50%, -50%) scale(1.2);
+    opacity: 1;
+  }
+  44%,
+  100% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0;
+  }
+}
+
+.animate-cursor-double-tap {
+  animation: cursor-double-tap 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-click-ripple-1 {
+  animation: click-ripple-1 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-click-ripple-2 {
+  animation: click-ripple-2 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-click-core-flash {
+  animation: click-core-flash 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-skeleton-sweep,
+  .animate-edge-flow,
+  .animate-edge-selected-flow,
+  .animate-cursor-double-tap,
+  .animate-click-ripple-1,
+  .animate-click-ripple-2,
+  .animate-click-core-flash {
+    animation: none;
+  }
+}
