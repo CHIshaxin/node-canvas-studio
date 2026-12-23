@@ -32,7 +32,6 @@ import { saveMediaBlob } from '../utils/mediaStore';
 interface NodeFloatingToolbarProps {
   node: CanvasNode;
   viewport: ViewportState;
-  containerSize: { width: number; height: number };
   isVideoPlaying: boolean;
   isVideoDownloading: boolean;
   onToggleVideoPlay: (nodeId: string) => void;
@@ -54,7 +53,6 @@ interface NodeFloatingToolbarProps {
 export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
   node,
   viewport,
-  containerSize,
   isVideoPlaying,
   isVideoDownloading,
   onToggleVideoPlay,
@@ -113,17 +111,7 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
   );
   const annotationFontSize = node.data.annotationFontSize ?? 'md';
 
-  const [barWidth, setBarWidth] = useState(0);
-  React.useLayoutEffect(() => {
-    const bar = rootRef.current;
-    if (!bar) return;
-    const observer = new ResizeObserver(() => setBarWidth(bar.offsetWidth));
-    observer.observe(bar);
-    return () => observer.disconnect();
-  }, []);
-  const margin = Math.max(barWidth / 2, 128) + 12;
-  const center = (node.x + node.width / 2) * viewport.k + viewport.x;
-  const screenLeft = Math.max(margin, Math.min(containerSize.width - margin, center));
+  const screenLeft = (node.x + node.width / 2) * viewport.k + viewport.x;
   const headerClearance = isContainer || isAnnotation ? 14 : 28 * viewport.k + 10;
   const screenTop = node.y * viewport.k + viewport.y - headerClearance;
 
@@ -234,7 +222,7 @@ export const NodeFloatingToolbar: React.FC<NodeFloatingToolbarProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       style={{
         left: screenLeft,
-        top: Math.max(106, screenTop),
+        top: screenTop,
         transform: 'translate(-50%, -100%)',
       }}
       className="studio-floating fixed z-[41] flex items-center select-none"

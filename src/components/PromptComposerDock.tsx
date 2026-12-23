@@ -204,14 +204,6 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
   const [isComposing, setIsComposing] = useState(false);
   const dock = useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState(0);
-  const [dockHeight, setDockHeight] = useState(196);
-  React.useLayoutEffect(() => {
-    const el = dock.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => setDockHeight(el.offsetHeight));
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
 
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
@@ -371,11 +363,8 @@ export const PromptComposerDock: React.FC<PromptComposerDockProps> = ({
   }, [selectedNode.id]);
 
   const dockWidth = Math.min(608, containerSize.width - 32);
-  const nodeCenter = (selectedNode.x + selectedNode.width / 2) * viewport.k + viewport.x;
-  const margin = dockWidth / 2 + 16;
-  const anchorLeft = Math.max(margin, Math.min(containerSize.width - margin, nodeCenter));
-  const below = (selectedNode.y + selectedNode.height) * viewport.k + viewport.y + 16;
-  const anchorTop = Math.max(12, Math.min(below, containerSize.height - dockHeight - 68));
+  const anchorLeft = (selectedNode.x + selectedNode.width / 2) * viewport.k + viewport.x;
+  const anchorTop = (selectedNode.y + selectedNode.height) * viewport.k + viewport.y + 16;
   const dismissMenus = () => {
     setShowModelMenu(false);
     setShowRatioMenu(false);

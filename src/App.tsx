@@ -2151,7 +2151,6 @@ function CanvasWorkspace({ canvasId, allCanvasIds, onSummaryChange }: CanvasWork
         !editingTextNodeId &&
         !editingImageNodeId && (
           <NodeFloatingToolbar
-            containerSize={containerSize}
             node={selectedNode}
             viewport={viewport}
             isVideoPlaying={playingVideoIds.has(selectedNode.id)}
